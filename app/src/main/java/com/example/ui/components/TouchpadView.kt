@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PanTool
+import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -97,7 +98,8 @@ fun TouchpadView(
     onTap: (fingers: Int, count: Int) -> Unit,
     onTapDrag: (active: Boolean) -> Unit,
     onSwipe: (SwipeDirection) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isAirMouseActive: Boolean = false
 ) {
     // Gesture code runs in a long-lived pointerInput coroutine, so it must read the latest values.
     val currentTapToClick by rememberUpdatedState(tapToClick)
@@ -425,6 +427,12 @@ fun TouchpadView(
                 visible = isScrolling,
                 icon = Icons.Rounded.UnfoldMore,
                 text = "SCROLLING",
+                color = accent
+            )
+            StatusPill(
+                visible = isAirMouseActive,
+                icon = Icons.Rounded.Sensors,
+                text = "AIR MOUSE",
                 color = accent
             )
         }

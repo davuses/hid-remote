@@ -7,9 +7,11 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.view.ViewTreeObserver
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -58,6 +60,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -75,6 +78,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.bluetooth.HidConnectionState
+import com.example.model.ConnectionTransport
 import com.example.ui.components.CompatibilityWarningCard
 import com.example.ui.components.ConnectionStatusBar
 import com.example.ui.components.DevicesScreen
@@ -92,6 +96,7 @@ import com.example.ui.theme.EmphasizedEasing
 import com.example.ui.theme.MyApplicationTheme
 import com.example.viewmodel.AppScreen
 import com.example.viewmodel.HidRemoteViewModel
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
 
@@ -138,6 +143,8 @@ fun HidRemoteApp(
     val colors = AppTheme.colors
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
     val pairedDevices by viewModel.pairedDevices.collectAsStateWithLifecycle()
+    val wifiHosts by viewModel.wifiHosts.collectAsStateWithLifecycle()
+    val isWifiScanning by viewModel.isWifiScanning.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val screen by viewModel.screen.collectAsStateWithLifecycle()
     val modifierState by viewModel.modifiers.collectAsStateWithLifecycle()
@@ -145,6 +152,7 @@ fun HidRemoteApp(
     val isDragLockActive by viewModel.isDragLockActive.collectAsStateWithLifecycle()
     val isTapDragActive by viewModel.isTapDragActive.collectAsStateWithLifecycle()
     val isAirMouseActive by viewModel.isAirMouseActive.collectAsStateWithLifecycle()
+    val isLandscapeMouseMode by viewModel.isLandscapeMouseMode.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -162,35 +170,81 @@ fun HidRemoteApp(
         onDispose { view.keepScreenOn = false }
     }
 
+    // Force landscape + immersive bars for full keyboard and landscape mouse mode on phones.
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isPhone = configuration.smallestScreenWidthDp < 600
+    val isConfigLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val fullKeyboard = screen == AppScreen.KEYBOARD
+    val landscapeMouse = screen == AppScreen.REMOTE && isLandscapeMouseMode
+    val forceLandscape = isPhone && ((fullKeyboard && settings.landscapeFullKeyboard) || landscapeMouse)
+    val immersiveBars = fullKeyboard || (isPhone && (landscapeMouse || (screen == AppScreen.REMOTE && isConfigLandscape)))
+    val currentImmersiveBars by rememberUpdatedState(immersiveBars)
+
+    fun applySystemBars(hide: Boolean) {
+        val activity = context.findActivity()
+        val window = activity?.window ?: return
+        val controller = WindowCompat.getInsetsController(window, view)
+        if (hide) {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
     // Take the Bluetooth HID role only while the app is on screen (see onAppBackgrounded).
     LifecycleEventEffect(Lifecycle.Event.ON_START) { viewModel.onAppForegrounded() }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { viewModel.onAppBackgrounded() }
-    // Pick up permission or Bluetooth changes made in system settings.
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.retryInitialization() }
+    // Pick up permission or Bluetooth changes made in system settings, and re-hide bars if needed.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.retryInitialization()
+        if (currentImmersiveBars) applySystemBars(true)
+    }
 
     BackHandler(enabled = screen != AppScreen.REMOTE) { viewModel.navigateBack() }
 
-    // Full keyboard: landscape on phones and hide the system bars for maximum key size.
-    val context = LocalContext.current
-    val isPhone = LocalConfiguration.current.smallestScreenWidthDp < 600
-    val fullKeyboard = screen == AppScreen.KEYBOARD
-    DisposableEffect(fullKeyboard, settings.landscapeFullKeyboard, isPhone) {
+    DisposableEffect(forceLandscape) {
         val activity = context.findActivity()
-        val window = activity?.window
-        if (fullKeyboard && activity != null && window != null) {
-            if (isPhone && settings.landscapeFullKeyboard) {
-                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            }
-            WindowCompat.getInsetsController(window, window.decorView).apply {
-                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                hide(WindowInsetsCompat.Type.systemBars())
+        if (activity != null) {
+            activity.requestedOrientation = if (forceLandscape) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
         }
         onDispose {
-            if (fullKeyboard && activity != null && window != null) {
+            if (forceLandscape && activity != null) {
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                WindowCompat.getInsetsController(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
             }
+        }
+    }
+
+    DisposableEffect(view, immersiveBars) {
+        applySystemBars(immersiveBars)
+        val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+            if (hasFocus && currentImmersiveBars) {
+                applySystemBars(true)
+            }
+        }
+        view.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
+        onDispose {
+            if (view.viewTreeObserver.isAlive) {
+                view.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
+            }
+            if (immersiveBars) {
+                applySystemBars(false)
+            }
+        }
+    }
+
+    // Re-apply hide after rotation completes so OEM SystemUI doesn't leave the status bar showing.
+    LaunchedEffect(immersiveBars, configuration.orientation) {
+        if (immersiveBars) {
+            applySystemBars(true)
+            view.post { if (currentImmersiveBars) applySystemBars(true) }
+            delay(350)
+            if (currentImmersiveBars) applySystemBars(true)
         }
     }
 
@@ -249,6 +303,7 @@ fun HidRemoteApp(
                     onTap = { fingers, count -> viewModel.onTap(fingers, count) },
                     onTapDrag = { viewModel.setTapDrag(it) },
                     onSwipe = { viewModel.onSwipe(it) },
+                    isAirMouseActive = isAirMouseActive,
                     modifier = Modifier.fillMaxSize()
                 )
                 if (viewModel.isAirMouseAvailable && connectionState is HidConnectionState.Connected) {
@@ -265,7 +320,7 @@ fun HidRemoteApp(
                 }
             }
             if (settings.showMouseButtons && showButtons) {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(if (compact) 6.dp else 8.dp))
                 MouseButtonsBar(
                     leftHandedMode = settings.leftHandedMode,
                     isDragLockActive = isDragLockActive,
@@ -274,7 +329,9 @@ fun HidRemoteApp(
                     onWheelScroll = { viewModel.onWheelScroll(it) },
                     onToggleDragLock = { viewModel.toggleDragLock() },
                     buttonHeight = if (compact) 46.dp else 60.dp,
-                    compact = compact
+                    compact = compact,
+                    showSideButtons = settings.showSideButtons,
+                    onSideButtonPress = { forward, pressed -> viewModel.onSideButton(forward, pressed) }
                 )
             }
         }
@@ -344,7 +401,14 @@ fun HidRemoteApp(
                                 }
                             },
                             onOpenHelp = { viewModel.navigate(AppScreen.HELP) },
-                            onBack = { viewModel.navigateBack() }
+                            onBack = { viewModel.navigateBack() },
+                            wifiHosts = wifiHosts,
+                            lastWifiHost = settings.lastWifiHost,
+                            lastWifiHostName = settings.lastWifiHostName,
+                            preferWifiTab = settings.lastTransport == ConnectionTransport.WIFI,
+                            isWifiScanning = isWifiScanning,
+                            onScanWifi = { autoConnect -> viewModel.scanWifiHosts(autoConnect) },
+                            onConnectWifi = { host, port, name -> viewModel.connectWifi(host, port, name) }
                         )
                         AppScreen.SETTINGS -> SettingsScreen(
                             settings = settings,
@@ -413,6 +477,7 @@ private fun RemoteScreen(
     touchpad: @Composable (Modifier, Boolean, Boolean) -> Unit
 ) {
     val isKeyboardOpen by viewModel.isKeyboardOpen.collectAsStateWithLifecycle()
+    val isLandscapeMouseMode by viewModel.isLandscapeMouseMode.collectAsStateWithLifecycle()
     val isWarningState = connectionState is HidConnectionState.BluetoothOff ||
         connectionState is HidConnectionState.PermissionsRequired ||
         connectionState is HidConnectionState.NotSupported ||
@@ -426,6 +491,7 @@ private fun RemoteScreen(
         // Side-by-side on landscape phones, tablets and unfolded foldables; stacked otherwise.
         val landscape = maxWidth > maxHeight && maxWidth >= 560.dp
         val shortScreen = maxHeight < 480.dp
+        val landscapeMouseLayout = landscape && !isKeyboardOpen
         val screenHeight = maxHeight
         val screenWidth = maxWidth
 
@@ -463,7 +529,9 @@ private fun RemoteScreen(
                 onOpenDevicePicker = { viewModel.navigate(AppScreen.DEVICES) },
                 onOpenMedia = { viewModel.navigate(AppScreen.MEDIA) },
                 onRetry = onRetry,
-                compact = shortScreen
+                compact = shortScreen || landscapeMouseLayout,
+                isLandscapeMouseMode = isLandscapeMouseMode,
+                onToggleLandscapeMouseMode = { viewModel.toggleLandscapeMouseMode() }
             )
 
             AnimatedVisibility(
@@ -485,12 +553,17 @@ private fun RemoteScreen(
             if (landscape) {
                 // Header, tabs and paddings of the panel take ~136 dp; the rest is 5 key rows.
                 val keyHeight = ((screenHeight - 76.dp - 136.dp) / 5).coerceIn(30.dp, 46.dp)
+                val outerPadding = if (landscapeMouseLayout) {
+                    Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp)
+                } else {
+                    Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
+                }
                 Row(
                     Modifier
                         .weight(1f)
-                        .padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
+                        .then(outerPadding)
                 ) {
-                    touchpad(Modifier.weight(1f).fillMaxHeight(), shortScreen, true)
+                    touchpad(Modifier.weight(1f).fillMaxHeight(), shortScreen || landscapeMouseLayout, true)
                     AnimatedVisibility(
                         visible = isKeyboardOpen,
                         enter = fadeIn(tween(220, 60)) + expandHorizontally(tween(340, easing = EmphasizedEasing)),

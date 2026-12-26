@@ -14,6 +14,15 @@ enum class AccentColor(val label: String, val argb: Long) {
     }
 }
 
+enum class ConnectionTransport {
+    BLUETOOTH, WIFI;
+
+    companion object {
+        fun fromName(name: String?): ConnectionTransport =
+            entries.firstOrNull { it.name == name } ?: BLUETOOTH
+    }
+}
+
 data class UserSettings(
     val mouseSensitivity: Float = 1.3f,
     val accelerationCurve: Float = 1.25f,
@@ -33,6 +42,7 @@ data class UserSettings(
     /** Show a touchpad beside the full keyboard when there is room. */
     val fullKeyboardTouchpad: Boolean = true,
     val showMouseButtons: Boolean = true,
+    val showSideButtons: Boolean = true,
     val accent: AccentColor = AccentColor.CYAN,
     val amoledBlack: Boolean = false,
     val hostOs: HostOs = HostOs.WINDOWS,
@@ -42,5 +52,8 @@ data class UserSettings(
     val snippets: List<String> = emptyList(),
     /** False until the welcome screen has been completed once. */
     val onboardingDone: Boolean = false,
-    val lastConnectedDeviceAddress: String? = null
+    val lastConnectedDeviceAddress: String? = null,
+    val lastWifiHost: String? = null,
+    val lastWifiHostName: String? = null,
+    val lastTransport: ConnectionTransport = ConnectionTransport.BLUETOOTH
 )

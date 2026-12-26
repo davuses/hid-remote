@@ -11,6 +11,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +22,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material3.Icon
@@ -41,6 +44,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -62,55 +66,171 @@ fun MouseButtonsBar(
     onToggleDragLock: () -> Unit,
     modifier: Modifier = Modifier,
     buttonHeight: Dp = 64.dp,
-    compact: Boolean = false
+    compact: Boolean = false,
+    showSideButtons: Boolean = true,
+    onSideButtonPress: (forward: Boolean, pressed: Boolean) -> Unit = { _, _ -> }
 ) {
     val colors = AppTheme.colors
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(26.dp))
-            .background(colors.surface)
-            .border(1.dp, colors.outline, RoundedCornerShape(26.dp))
-            .padding(6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        PressButton(
-            label = if (leftHandedMode) "Right" else "Left",
-            subtitle = if (compact) null else if (leftHandedMode) "Menu" else "Hold to drag",
-            highlight = isDragLockActive && !leftHandedMode,
-            onPressChange = { onSlotPress(true, it) },
-            modifier = Modifier
-                .weight(1.3f)
-                .height(buttonHeight)
-                .testTag("primary_mouse_button")
-        )
-        ScrollWheelButton(
-            onClick = onMiddleClick,
-            onScroll = onWheelScroll,
-            modifier = Modifier
-                .weight(0.6f)
-                .height(buttonHeight)
-                .testTag("middle_mouse_button")
-        )
-        PressButton(
-            label = if (leftHandedMode) "Left" else "Right",
-            subtitle = if (compact) null else if (leftHandedMode) "Hold to drag" else "Menu",
-            highlight = isDragLockActive && leftHandedMode,
-            onPressChange = { onSlotPress(false, it) },
-            modifier = Modifier
-                .weight(1.3f)
-                .height(buttonHeight)
-                .testTag("secondary_mouse_button")
-        )
-        if (!compact) {
-            DragLockButton(
-                active = isDragLockActive,
-                onToggle = onToggleDragLock,
-                modifier = Modifier
-                    .height(buttonHeight)
-                    .testTag("drag_lock_button")
-            )
+    if (compact) {
+        BoxWithConstraints(
+            modifier = modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(colors.surface)
+                .border(1.dp, colors.outline, RoundedCornerShape(22.dp))
+                .padding(5.dp)
+        ) {
+            val showSideLabels = maxWidth >= 480.dp
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (showSideButtons) {
+                    PressButton(
+                        label = "Back",
+                        subtitle = null,
+                        highlight = false,
+                        onPressChange = { onSideButtonPress(false, it) },
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        showLabel = showSideLabels,
+                        horizontalContent = true,
+                        modifier = Modifier
+                            .weight(0.7f)
+                            .height(buttonHeight)
+                            .testTag("back_mouse_button")
+                    )
+                }
+                PressButton(
+                    label = if (leftHandedMode) "Right" else "Left",
+                    subtitle = null,
+                    highlight = isDragLockActive && !leftHandedMode,
+                    onPressChange = { onSlotPress(true, it) },
+                    modifier = Modifier
+                        .weight(1.3f)
+                        .height(buttonHeight)
+                        .testTag("primary_mouse_button")
+                )
+                ScrollWheelButton(
+                    onClick = onMiddleClick,
+                    onScroll = onWheelScroll,
+                    modifier = Modifier
+                        .weight(0.6f)
+                        .height(buttonHeight)
+                        .testTag("middle_mouse_button")
+                )
+                PressButton(
+                    label = if (leftHandedMode) "Left" else "Right",
+                    subtitle = null,
+                    highlight = isDragLockActive && leftHandedMode,
+                    onPressChange = { onSlotPress(false, it) },
+                    modifier = Modifier
+                        .weight(1.3f)
+                        .height(buttonHeight)
+                        .testTag("secondary_mouse_button")
+                )
+                if (showSideButtons) {
+                    PressButton(
+                        label = "Forward",
+                        subtitle = null,
+                        highlight = false,
+                        onPressChange = { onSideButtonPress(true, it) },
+                        icon = Icons.AutoMirrored.Rounded.ArrowForward,
+                        iconAfterLabel = true,
+                        showLabel = showSideLabels,
+                        horizontalContent = true,
+                        modifier = Modifier
+                            .weight(0.7f)
+                            .height(buttonHeight)
+                            .testTag("forward_mouse_button")
+                    )
+                }
+            }
+        }
+    } else {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(26.dp))
+                .background(colors.surface)
+                .border(1.dp, colors.outline, RoundedCornerShape(26.dp))
+                .padding(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (showSideButtons) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PressButton(
+                        label = "Back",
+                        subtitle = null,
+                        highlight = false,
+                        onPressChange = { onSideButtonPress(false, it) },
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        horizontalContent = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .testTag("back_mouse_button")
+                    )
+                    PressButton(
+                        label = "Forward",
+                        subtitle = null,
+                        highlight = false,
+                        onPressChange = { onSideButtonPress(true, it) },
+                        icon = Icons.AutoMirrored.Rounded.ArrowForward,
+                        iconAfterLabel = true,
+                        horizontalContent = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .testTag("forward_mouse_button")
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PressButton(
+                    label = if (leftHandedMode) "Right" else "Left",
+                    subtitle = if (leftHandedMode) "Menu" else "Hold to drag",
+                    highlight = isDragLockActive && !leftHandedMode,
+                    onPressChange = { onSlotPress(true, it) },
+                    modifier = Modifier
+                        .weight(1.3f)
+                        .height(buttonHeight)
+                        .testTag("primary_mouse_button")
+                )
+                ScrollWheelButton(
+                    onClick = onMiddleClick,
+                    onScroll = onWheelScroll,
+                    modifier = Modifier
+                        .weight(0.6f)
+                        .height(buttonHeight)
+                        .testTag("middle_mouse_button")
+                )
+                PressButton(
+                    label = if (leftHandedMode) "Left" else "Right",
+                    subtitle = if (leftHandedMode) "Hold to drag" else "Menu",
+                    highlight = isDragLockActive && leftHandedMode,
+                    onPressChange = { onSlotPress(false, it) },
+                    modifier = Modifier
+                        .weight(1.3f)
+                        .height(buttonHeight)
+                        .testTag("secondary_mouse_button")
+                )
+                DragLockButton(
+                    active = isDragLockActive,
+                    onToggle = onToggleDragLock,
+                    modifier = Modifier
+                        .height(buttonHeight)
+                        .testTag("drag_lock_button")
+                )
+            }
         }
     }
 }
@@ -122,7 +242,11 @@ private fun PressButton(
     subtitle: String?,
     highlight: Boolean,
     onPressChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    iconAfterLabel: Boolean = false,
+    showLabel: Boolean = true,
+    horizontalContent: Boolean = false
 ) {
     val colors = AppTheme.colors
     val pressChange by rememberUpdatedState(onPressChange)
@@ -142,6 +266,7 @@ private fun PressButton(
         tween(if (isPressed) 30 else 180),
         label = "press_border"
     )
+    val contentColor = if (isPressed) colors.accent else colors.text
 
     Box(
         modifier = modifier
@@ -168,14 +293,59 @@ private fun PressButton(
             },
         contentAlignment = Alignment.Center
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = label,
-                color = if (isPressed) colors.accent else colors.text,
-                style = MaterialTheme.typography.titleSmall
-            )
-            if (subtitle != null) {
-                Text(text = subtitle, color = colors.textMuted, style = MaterialTheme.typography.labelSmall)
+        if (icon != null && horizontalContent) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                if (!iconAfterLabel) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = contentColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    if (showLabel) Spacer(Modifier.width(4.dp))
+                }
+                if (showLabel) {
+                    Text(
+                        text = label,
+                        color = contentColor,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1
+                    )
+                }
+                if (iconAfterLabel) {
+                    if (showLabel) Spacer(Modifier.width(4.dp))
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = contentColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        } else {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (icon != null) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = contentColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                if (showLabel) {
+                    Text(
+                        text = label,
+                        color = contentColor,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1
+                    )
+                }
+                if (subtitle != null) {
+                    Text(text = subtitle, color = colors.textMuted, style = MaterialTheme.typography.labelSmall)
+                }
             }
         }
     }

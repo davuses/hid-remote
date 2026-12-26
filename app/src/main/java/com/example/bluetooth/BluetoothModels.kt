@@ -28,12 +28,14 @@ sealed interface HidConnectionState {
     data class Connecting(
         val deviceName: String,
         val address: String,
-        val attempt: Int = 0
+        val attempt: Int = 0,
+        val isWifi: Boolean = false
     ) : HidConnectionState
     data class Connected(
-        val device: BluetoothDevice,
+        val device: BluetoothDevice?,
         val deviceName: String,
-        val address: String
+        val address: String,
+        val isWifi: Boolean = false
     ) : HidConnectionState
     data object Disconnecting : HidConnectionState
     data class Error(val message: String) : HidConnectionState

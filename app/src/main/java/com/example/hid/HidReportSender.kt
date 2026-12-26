@@ -2,9 +2,12 @@ package com.example.hid
 
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import kotlin.math.abs
+import kotlin.math.max
 
 /**
  * Owns every outgoing HID report on one dedicated high-priority thread.
@@ -18,17 +21,24 @@ import android.util.Log
  *   radio silently drops reports, and a lost key-up would otherwise leave a key held down on
  *   the host (Windows then auto-repeats it).
  */
-class HidReportSender(private val transport: Transport) {
+class HidReportSender(private val transport: Transport, looper: Looper? = null) {
 
     interface Transport {
+        val motionIntervalMs: Long get() = MOTION_INTERVAL_MS
         fun isReady(): Boolean
         fun send(reportId: Byte, data: ByteArray): Boolean
     }
 
     companion object {
         private const val TAG = "HidReportSender"
-        /** ~125 Hz: as smooth as a typical Bluetooth mouse without flooding the link. */
-        const val MOTION_INTERVAL_MS = 8L
+        /** ~71 Hz: safely below Bluetooth Classic's 11.25 ms QOS_OUT ceiling to avoid TX backlog. */
+        const val MOTION_INTERVAL_MS = 14L
+        const val MAX_MOTION_INTERVAL_MS = 32L
+        private const val BACKOFF_STEP_MS = 4L
+        private const val SLOW_SEND_THRESHOLD_MS = 6L
+        private const val RECOVERY_CLEAN_SENDS = 8
+        private const val MAX_PENDING_REQUEUE = 254
+        private const val AXIS_LIMIT = 127
         private const val CLICK_HOLD_MS = 16L
         private const val MULTI_CLICK_GAP_MS = 50L
         private const val KEY_HOLD_MS = 14L
@@ -38,8 +48,12 @@ class HidReportSender(private val transport: Transport) {
         private const val SEND_RETRY_DELAY_MS = 3L
     }
 
-    private val thread = HandlerThread("hid-tx", Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }
-    private val handler = Handler(thread.looper)
+    private val thread: HandlerThread? = if (looper == null) {
+        HandlerThread("hid-tx", Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }
+    } else {
+        null
+    }
+    private val handler = Handler(looper ?: thread!!.looper)
 
     // ---- Motion accumulator (any thread, guarded by lock) ----
     private val lock = Any()
@@ -48,7 +62,9 @@ class HidReportSender(private val transport: Transport) {
     private var pendingWheel = 0
     private var pendingPan = 0
     private var flushScheduled = false
-    @Volatile private var lastMouseSendAt = 0L
+    @Volatile private var lastMouseSendAt = -transport.motionIntervalMs
+    @Volatile private var motionIntervalMs = transport.motionIntervalMs
+    private var cleanMotionSends = 0
 
     // ---- Device state (hid-tx thread only) ----
     private var heldButtons = 0
@@ -88,23 +104,137 @@ class HidReportSender(private val transport: Transport) {
             if (flushScheduled) return
             flushScheduled = true
         }
-        val wait = MOTION_INTERVAL_MS - (SystemClock.uptimeMillis() - lastMouseSendAt)
+        val wait = motionIntervalMs - (SystemClock.uptimeMillis() - lastMouseSendAt)
         if (wait > 0) handler.postDelayed(flushRunnable, wait) else handler.post(flushRunnable)
     }
 
-    private fun flushMotion() {
-        val x: Int
-        val y: Int
-        val w: Int
-        val p: Int
+    private fun flushMotion(flushAll: Boolean = false) {
+        if (flushAll) {
+            handler.removeCallbacks(flushRunnable)
+            val x: Int
+            val y: Int
+            val w: Int
+            val p: Int
+            synchronized(lock) {
+                x = pendingX; y = pendingY; w = pendingWheel; p = pendingPan
+                pendingX = 0; pendingY = 0; pendingWheel = 0; pendingPan = 0
+                flushScheduled = false
+            }
+            val chunks = HidReports.splitMotion(x, y, w, p)
+            for (i in chunks.indices) {
+                val chunk = chunks[i]
+                if (!sendMotion(chunk.dx, chunk.dy, chunk.wheel, chunk.pan)) {
+                    if (i + 1 < chunks.size) {
+                        var remX = 0
+                        var remY = 0
+                        var remW = 0
+                        var remP = 0
+                        for (j in (i + 1) until chunks.size) {
+                            val r = chunks[j]
+                            remX += r.dx
+                            remY += r.dy
+                            remW += r.wheel
+                            remP += r.pan
+                        }
+                        synchronized(lock) {
+                            pendingX = (pendingX + remX).coerceIn(-MAX_PENDING_REQUEUE, MAX_PENDING_REQUEUE)
+                            pendingY = (pendingY + remY).coerceIn(-MAX_PENDING_REQUEUE, MAX_PENDING_REQUEUE)
+                            pendingWheel = (pendingWheel + remW).coerceIn(-MAX_PENDING_REQUEUE, MAX_PENDING_REQUEUE)
+                            pendingPan = (pendingPan + remP).coerceIn(-MAX_PENDING_REQUEUE, MAX_PENDING_REQUEUE)
+                            flushScheduled = true
+                        }
+                    }
+                    break
+                }
+            }
+            return
+        }
+
+        val remaining = motionIntervalMs - (SystemClock.uptimeMillis() - lastMouseSendAt)
+        if (remaining > 0L) {
+            val hasPending = synchronized(lock) {
+                val any = pendingX != 0 || pendingY != 0 || pendingWheel != 0 || pendingPan != 0
+                flushScheduled = any
+                any
+            }
+            if (hasPending) {
+                handler.removeCallbacks(flushRunnable)
+                handler.postDelayed(flushRunnable, remaining)
+            }
+            return
+        }
+
+        val cx: Int
+        val cy: Int
+        val cw: Int
+        val cp: Int
+        val hasRemainder: Boolean
         synchronized(lock) {
-            x = pendingX; y = pendingY; w = pendingWheel; p = pendingPan
-            pendingX = 0; pendingY = 0; pendingWheel = 0; pendingPan = 0
-            flushScheduled = false
+            val largest = max(max(abs(pendingX), abs(pendingY)), max(abs(pendingWheel), abs(pendingPan)))
+            if (largest <= AXIS_LIMIT) {
+                cx = pendingX; cy = pendingY; cw = pendingWheel; cp = pendingPan
+                pendingX = 0; pendingY = 0; pendingWheel = 0; pendingPan = 0
+                hasRemainder = false
+            } else {
+                val n = (largest + AXIS_LIMIT - 1) / AXIS_LIMIT
+                cx = pendingX / n
+                cy = pendingY / n
+                cw = pendingWheel / n
+                cp = pendingPan / n
+                pendingX -= cx
+                pendingY -= cy
+                pendingWheel -= cw
+                pendingPan -= cp
+                hasRemainder = pendingX != 0 || pendingY != 0 || pendingWheel != 0 || pendingPan != 0
+            }
+            flushScheduled = hasRemainder
         }
-        for (chunk in HidReports.splitMotion(x, y, w, p)) {
-            sendMouse(chunk.dx, chunk.dy, chunk.wheel, chunk.pan)
+        if (cx == 0 && cy == 0 && cw == 0 && cp == 0) return
+        val sent = sendMotion(cx, cy, cw, cp)
+        if (sent && hasRemainder) {
+            handler.removeCallbacks(flushRunnable)
+            handler.postDelayed(flushRunnable, motionIntervalMs)
         }
+    }
+
+    private fun sendMotion(dx: Int, dy: Int, wheel: Int, pan: Int): Boolean {
+        if (!transport.isReady()) return false
+        val start = SystemClock.uptimeMillis()
+        val ok = try {
+            val result = transport.send(HidConstants.REPORT_ID_MOUSE, HidReports.mouse(buttons, dx, dy, wheel, pan))
+            if (!result) Log.v(TAG, "sendReport(${HidConstants.REPORT_ID_MOUSE}) rejected")
+            result
+        } catch (e: Exception) {
+            Log.w(TAG, "sendReport(${HidConstants.REPORT_ID_MOUSE}) failed", e)
+            false
+        }
+        val now = SystemClock.uptimeMillis()
+        lastMouseSendAt = now
+        if (ok) {
+            if (now - start >= SLOW_SEND_THRESHOLD_MS) {
+                motionIntervalMs = (motionIntervalMs + BACKOFF_STEP_MS).coerceAtMost(MAX_MOTION_INTERVAL_MS)
+                cleanMotionSends = 0
+            } else {
+                cleanMotionSends++
+                if (cleanMotionSends >= RECOVERY_CLEAN_SENDS) {
+                    motionIntervalMs = (motionIntervalMs - 1L).coerceAtLeast(transport.motionIntervalMs)
+                    cleanMotionSends = 0
+                }
+            }
+            return true
+        }
+        motionIntervalMs = (motionIntervalMs + BACKOFF_STEP_MS).coerceAtMost(MAX_MOTION_INTERVAL_MS)
+        cleanMotionSends = 0
+        synchronized(lock) {
+            pendingX = (pendingX + dx).coerceIn(-MAX_PENDING_REQUEUE, MAX_PENDING_REQUEUE)
+            pendingY = (pendingY + dy).coerceIn(-MAX_PENDING_REQUEUE, MAX_PENDING_REQUEUE)
+            pendingWheel = (pendingWheel + wheel).coerceIn(-MAX_PENDING_REQUEUE, MAX_PENDING_REQUEUE)
+            pendingPan = (pendingPan + pan).coerceIn(-MAX_PENDING_REQUEUE, MAX_PENDING_REQUEUE)
+            flushScheduled = true
+        }
+        handler.removeCallbacks(flushRunnable)
+        handler.postDelayed(flushRunnable, motionIntervalMs)
+        return false
     }
 
     private fun sendMouse(dx: Int = 0, dy: Int = 0, wheel: Int = 0, pan: Int = 0) {
@@ -222,11 +352,15 @@ class HidReportSender(private val transport: Transport) {
     fun releaseAll() {
         synchronized(lock) {
             pendingX = 0; pendingY = 0; pendingWheel = 0; pendingPan = 0
+            flushScheduled = false
         }
         handler.post {
             ops.clear()
+            handler.removeCallbacks(flushRunnable)
             handler.removeCallbacks(drainRunnable)
             handler.removeCallbacks(syncRunnable)
+            motionIntervalMs = transport.motionIntervalMs
+            cleanMotionSends = 0
             keyboardDirty = false
             buttonsDirty = false
             consumerDirty = false
@@ -245,7 +379,7 @@ class HidReportSender(private val transport: Transport) {
 
     fun shutdown() {
         handler.removeCallbacksAndMessages(null)
-        thread.quitSafely()
+        thread?.quitSafely()
     }
 
     // ------------------------------------------------------------------
@@ -261,7 +395,7 @@ class HidReportSender(private val transport: Transport) {
         draining = true
         while (ops.isNotEmpty()) {
             val op = ops.removeFirst()
-            flushMotion()
+            flushMotion(flushAll = true)
             op.action()
             if (op.gapAfterMs > 0 && ops.isNotEmpty()) {
                 handler.postDelayed(drainRunnable, op.gapAfterMs)

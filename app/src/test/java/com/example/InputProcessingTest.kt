@@ -77,6 +77,47 @@ class InputProcessingTest {
     }
 
     @Test
+    fun `slow steady motion at 240 Hz is not eaten by the noise gate`() {
+        val acc = linear()
+        var t = 0L
+        var total = 0
+        // 250 events of 0.08 dp at 4 ms: 20 dp total -> 40 counts at 2 counts/dp.
+        repeat(250) {
+            t += 4
+            total += acc.process(0.08f, 0f, t).dx
+        }
+        assertTrue("Expected ~40 counts, got $total", abs(total - 40) <= 1)
+    }
+
+    @Test
+    fun `bursty 0ms and 1ms timestamps do not destabilize acceleration gain`() {
+        val steadyAcc = PointerAccelerator().apply {
+            sensitivity = 1f
+            acceleration = 1.5f
+        }
+        val burstyAcc = PointerAccelerator().apply {
+            sensitivity = 1f
+            acceleration = 1.5f
+        }
+        val burstyDts = longArrayOf(0L, 1L, 23L)
+        var steadyT = 0L
+        var burstyT = 0L
+        var steadyTotal = 0
+        var burstyTotal = 0
+        repeat(60) { i ->
+            steadyT += 8L
+            burstyT += burstyDts[i % burstyDts.size]
+            steadyTotal += steadyAcc.process(4f, 0f, steadyT).dx
+            burstyTotal += burstyAcc.process(4f, 0f, burstyT).dx
+        }
+        val diffRatio = abs(burstyTotal - steadyTotal).toFloat() / steadyTotal.toFloat()
+        assertTrue(
+            "steady=$steadyTotal bursty=$burstyTotal diffRatio=$diffRatio",
+            diffRatio <= 0.10f
+        )
+    }
+
+    @Test
     fun `scroll ticks carry the remainder`() {
         val scroll = ScrollAccumulator(dpPerTick = 10f)
         var ticks = 0

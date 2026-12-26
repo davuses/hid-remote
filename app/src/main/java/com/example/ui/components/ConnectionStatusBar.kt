@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SettingsRemote
 import androidx.compose.material3.Icon
@@ -52,10 +53,10 @@ fun AppColors.statusColor(state: HidConnectionState): Color = when (state) {
 
 fun HidConnectionState.title(): String = when (this) {
     is HidConnectionState.Connected -> deviceName
-    is HidConnectionState.Connecting -> if (attempt > 0) "Reconnecting to $deviceName…" else "Connecting to $deviceName…"
+    is HidConnectionState.Connecting -> deviceName
     HidConnectionState.ReadyToConnect -> "Not connected"
-    HidConnectionState.Registering -> "Preparing keyboard & mouse…"
-    HidConnectionState.Initializing -> "Starting Bluetooth…"
+    HidConnectionState.Registering -> "Preparing…"
+    HidConnectionState.Initializing -> "Starting…"
     HidConnectionState.BluetoothOff -> "Bluetooth is off"
     HidConnectionState.PermissionsRequired -> "Permission needed"
     is HidConnectionState.NotSupported -> "Not supported"
@@ -64,13 +65,13 @@ fun HidConnectionState.title(): String = when (this) {
 }
 
 fun HidConnectionState.subtitle(): String = when (this) {
-    is HidConnectionState.Connected -> "Connected · tap to manage"
-    HidConnectionState.ReadyToConnect -> "Tap to choose a computer or TV"
-    HidConnectionState.BluetoothOff -> "Tap to turn on"
-    HidConnectionState.PermissionsRequired -> "Tap to allow Nearby devices"
+    is HidConnectionState.Connected -> if (isWifi) "Wi-Fi" else "Bluetooth"
+    is HidConnectionState.Connecting -> if (attempt > 0) "Reconnecting…" else "Connecting…"
+    HidConnectionState.ReadyToConnect -> "Tap to connect"
+    HidConnectionState.BluetoothOff -> "Tap to connect"
+    HidConnectionState.PermissionsRequired -> "Tap to allow"
     is HidConnectionState.Error -> "Tap to retry"
-    is HidConnectionState.Connecting -> "Keep the host awake and nearby"
-    else -> "Bluetooth keyboard & mouse"
+    else -> "Tap to manage"
 }
 
 @Composable
@@ -83,39 +84,44 @@ fun ConnectionStatusBar(
     onOpenMedia: () -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
-    compact: Boolean = false
+    compact: Boolean = false,
+    isLandscapeMouseMode: Boolean = false,
+    onToggleLandscapeMouseMode: (() -> Unit)? = null
 ) {
     val colors = AppTheme.colors
     val statusColor by animateColorAsState(colors.statusColor(connectionState), tween(300), label = "status_color")
+    val hasFourActions = onToggleLandscapeMouseMode != null
+    val actionSize = if (compact || hasFourActions) 38.dp else 40.dp
+    val actionSpacing = if (compact || hasFourActions) 6.dp else 8.dp
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = if (compact) 4.dp else 8.dp),
+            .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = if (compact) 4.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
             modifier = Modifier
                 .weight(1f)
-                .heightIn(min = if (compact) 44.dp else 52.dp)
+                .heightIn(min = if (compact) 38.dp else 52.dp)
                 .clip(RoundedCornerShape(50))
                 .background(colors.surface)
                 .border(1.dp, colors.outline, RoundedCornerShape(50))
                 .bounceClick(pressedScale = 0.98f) {
                     when (connectionState) {
-                        HidConnectionState.BluetoothOff,
                         HidConnectionState.PermissionsRequired,
                         is HidConnectionState.Error -> onRetry()
                         else -> onOpenDevicePicker()
                     }
                 }
-                .padding(start = 10.dp, end = 8.dp)
+                .padding(start = 10.dp, end = 6.dp)
                 .testTag("status_chip"),
             verticalAlignment = Alignment.CenterVertically
         ) {
             StatusDot(
                 statusColor,
-                pulsing = connectionState is HidConnectionState.Connecting || connectionState == HidConnectionState.Registering
+                pulsing = connectionState is HidConnectionState.Connecting || connectionState == HidConnectionState.Registering,
+                size = if (hasFourActions && !compact) 8.dp else 10.dp
             )
             Spacer(Modifier.width(6.dp))
             AnimatedContent(
@@ -150,16 +156,27 @@ fun ConnectionStatusBar(
                 Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
                 tint = colors.textMuted,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(if (hasFourActions) 18.dp else 20.dp)
             )
         }
 
-        Spacer(Modifier.width(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Spacer(Modifier.width(actionSpacing))
+        Row(horizontalArrangement = Arrangement.spacedBy(actionSpacing)) {
+            if (onToggleLandscapeMouseMode != null) {
+                IconAction(
+                    Icons.Rounded.ScreenRotation,
+                    if (isLandscapeMouseMode) "Exit landscape mouse mode" else "Landscape mouse mode",
+                    onToggleLandscapeMouseMode,
+                    active = isLandscapeMouseMode,
+                    size = actionSize,
+                    modifier = Modifier.testTag("toggle_landscape_mouse_button")
+                )
+            }
             IconAction(
                 Icons.Rounded.SettingsRemote,
                 "Media and TV remote",
                 onOpenMedia,
+                size = actionSize,
                 modifier = Modifier.testTag("open_media_button")
             )
             IconAction(
@@ -167,12 +184,14 @@ fun ConnectionStatusBar(
                 "Toggle keyboard",
                 onToggleKeyboard,
                 active = isKeyboardOpen,
+                size = actionSize,
                 modifier = Modifier.testTag("toggle_keyboard_button")
             )
             IconAction(
                 Icons.Rounded.Settings,
                 "Settings",
                 onOpenSettings,
+                size = actionSize,
                 modifier = Modifier.testTag("open_settings_button")
             )
         }

@@ -27,6 +27,10 @@ class PointerAccelerator {
     private var residualY = 0f
     private var smoothedSpeed = 0f
     private var lastEventMs = -1L
+    private var windowDist = 0f
+    private var windowDt = 0f
+    private var gatedX = 0f
+    private var gatedY = 0f
 
     /** Call on every new touch-down so a new stroke doesn't inherit stale state. */
     fun reset() {
@@ -34,25 +38,54 @@ class PointerAccelerator {
         residualY = 0f
         smoothedSpeed = 0f
         lastEventMs = -1L
+        windowDist = 0f
+        windowDt = 0f
+        gatedX = 0f
+        gatedY = 0f
     }
 
     fun process(dxDp: Float, dyDp: Float, eventTimeMs: Long): Output {
         val dist = hypot(dxDp, dyDp)
-        val dtMs = if (lastEventMs < 0) NOMINAL_FRAME_MS else (eventTimeMs - lastEventMs).toFloat()
+        val rawDt = if (lastEventMs < 0) NOMINAL_FRAME_MS else (eventTimeMs - lastEventMs).toFloat()
         lastEventMs = eventTimeMs
-        val dt = if (dtMs <= 0f || dtMs > STALE_GAP_MS) NOMINAL_FRAME_MS else dtMs.coerceAtLeast(1f)
+        if (rawDt < 0f || rawDt > STALE_GAP_MS) {
+            windowDist = dist
+            windowDt = NOMINAL_FRAME_MS
+        } else {
+            windowDist += dist
+            windowDt += rawDt
+        }
 
-        val instantSpeed = dist / dt
-        val alpha = 1f - exp(-dt / SPEED_SMOOTHING_TAU_MS)
-        smoothedSpeed += (instantSpeed - smoothedSpeed) * alpha
+        if (windowDt >= MIN_SPEED_WINDOW_MS) {
+            val instantSpeed = windowDist / windowDt
+            val alpha = 1f - exp(-windowDt / SPEED_SMOOTHING_TAU_MS)
+            smoothedSpeed += (instantSpeed - smoothedSpeed) * alpha
+            windowDist = 0f
+            windowDt = 0f
+        }
 
-        if (dist < NOISE_GATE_DP && smoothedSpeed < NOISE_GATE_SPEED) {
-            return ZERO
+        val moveX: Float
+        val moveY: Float
+        if (smoothedSpeed < NOISE_GATE_SPEED) {
+            gatedX += dxDp
+            gatedY += dyDp
+            if (hypot(gatedX, gatedY) < NOISE_GATE_DP) {
+                return ZERO
+            }
+            moveX = gatedX
+            moveY = gatedY
+            gatedX = 0f
+            gatedY = 0f
+        } else {
+            moveX = dxDp + gatedX
+            moveY = dyDp + gatedY
+            gatedX = 0f
+            gatedY = 0f
         }
 
         val scale = BASE_COUNTS_PER_DP * sensitivity * gainFor(smoothedSpeed)
-        residualX += dxDp * scale
-        residualY += dyDp * scale
+        residualX += moveX * scale
+        residualY += moveY * scale
         val outX = residualX.toInt()
         val outY = residualY.toInt()
         residualX -= outX
@@ -76,6 +109,7 @@ class PointerAccelerator {
         private const val NOMINAL_FRAME_MS = 8f
         private const val STALE_GAP_MS = 100f
         private const val SPEED_SMOOTHING_TAU_MS = 20f
+        private const val MIN_SPEED_WINDOW_MS = 8f
         private const val NOISE_GATE_DP = 0.18f
         private const val NOISE_GATE_SPEED = 0.03f
         private val ZERO = Output(0, 0)

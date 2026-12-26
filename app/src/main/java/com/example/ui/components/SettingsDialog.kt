@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -289,6 +290,12 @@ private fun PointerSection(settings: UserSettings, onUpdate: ((UserSettings) -> 
             Icons.Rounded.TouchApp, "Show mouse buttons", "Physical-style buttons under the touchpad",
             settings.showMouseButtons, { v -> onUpdate { it.copy(showMouseButtons = v) } }
         )
+        SettingSwitchRow(
+            Icons.AutoMirrored.Rounded.CompareArrows, "Show Back & Forward", "Side mouse buttons for browser and file navigation",
+            settings.showSideButtons && settings.showMouseButtons,
+            { v -> onUpdate { it.copy(showSideButtons = v) } },
+            enabled = settings.showMouseButtons
+        )
     }
 }
 
@@ -355,13 +362,13 @@ private fun ConnectionSection(
     val colors = AppTheme.colors
     SettingsCard("Connection") {
         SettingSwitchRow(
-            Icons.Rounded.Autorenew, "Auto-reconnect", "Reconnect to the last computer when the app opens",
+            Icons.Rounded.Autorenew, "Auto-reconnect", "Reconnect to the last host when the app opens",
             settings.autoReconnect, { v -> onUpdate { it.copy(autoReconnect = v) } }
         )
         SettingSwitchRow(
             Icons.Rounded.PowerSettingsNew, "Stay connected in background",
-            if (settings.stayConnectedInBackground) "Keeps the host connected while you use other apps"
-            else "Off: Bluetooth is released 1 min after you leave, so nothing runs in the background",
+            if (settings.stayConnectedInBackground) "Stay connected while using other apps"
+            else "Disconnects 1 min after leaving the app",
             settings.stayConnectedInBackground, { v -> onUpdate { it.copy(stayConnectedInBackground = v) } }
         )
         Row(

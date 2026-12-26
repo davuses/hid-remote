@@ -17,6 +17,13 @@ class SettingsRepository(context: Context) {
 
     private fun loadSettings(): UserSettings {
         val defaults = UserSettings()
+        val lastWifiHost = prefs.getString(KEY_LAST_WIFI_HOST, null)
+        val savedTransport = prefs.getString(KEY_LAST_TRANSPORT, null)
+        val lastTransport = when {
+            savedTransport != null -> ConnectionTransport.fromName(savedTransport)
+            !lastWifiHost.isNullOrBlank() -> ConnectionTransport.WIFI
+            else -> ConnectionTransport.BLUETOOTH
+        }
         return UserSettings(
             mouseSensitivity = prefs.getFloat(KEY_MOUSE_SENSITIVITY, defaults.mouseSensitivity),
             accelerationCurve = prefs.getFloat(KEY_ACCELERATION, defaults.accelerationCurve),
@@ -33,13 +40,17 @@ class SettingsRepository(context: Context) {
             landscapeFullKeyboard = prefs.getBoolean(KEY_LANDSCAPE_KEYBOARD, defaults.landscapeFullKeyboard),
             fullKeyboardTouchpad = prefs.getBoolean(KEY_KEYBOARD_TOUCHPAD, defaults.fullKeyboardTouchpad),
             showMouseButtons = prefs.getBoolean(KEY_SHOW_MOUSE_BUTTONS, defaults.showMouseButtons),
+            showSideButtons = prefs.getBoolean(KEY_SHOW_SIDE_BUTTONS, defaults.showSideButtons),
             accent = AccentColor.fromName(prefs.getString(KEY_ACCENT, null)),
             amoledBlack = prefs.getBoolean(KEY_AMOLED, defaults.amoledBlack),
             hostOs = HostOs.fromName(prefs.getString(KEY_HOST_OS, null)),
             airMouseSensitivity = prefs.getFloat(KEY_AIR_MOUSE_SENSITIVITY, defaults.airMouseSensitivity),
             snippets = decodeSnippets(prefs.getString(KEY_SNIPPETS, null)),
             onboardingDone = prefs.getBoolean(KEY_ONBOARDING_DONE, defaults.onboardingDone),
-            lastConnectedDeviceAddress = prefs.getString(KEY_LAST_DEVICE, null)
+            lastConnectedDeviceAddress = prefs.getString(KEY_LAST_DEVICE, null),
+            lastWifiHost = lastWifiHost,
+            lastWifiHostName = prefs.getString(KEY_LAST_WIFI_HOST_NAME, null),
+            lastTransport = lastTransport
         )
     }
 
@@ -61,6 +72,7 @@ class SettingsRepository(context: Context) {
             putBoolean(KEY_LANDSCAPE_KEYBOARD, newSettings.landscapeFullKeyboard)
             putBoolean(KEY_KEYBOARD_TOUCHPAD, newSettings.fullKeyboardTouchpad)
             putBoolean(KEY_SHOW_MOUSE_BUTTONS, newSettings.showMouseButtons)
+            putBoolean(KEY_SHOW_SIDE_BUTTONS, newSettings.showSideButtons)
             putString(KEY_ACCENT, newSettings.accent.name)
             putBoolean(KEY_AMOLED, newSettings.amoledBlack)
             putString(KEY_HOST_OS, newSettings.hostOs.name)
@@ -68,14 +80,33 @@ class SettingsRepository(context: Context) {
             putString(KEY_SNIPPETS, JSONArray(newSettings.snippets).toString())
             putBoolean(KEY_ONBOARDING_DONE, newSettings.onboardingDone)
             putString(KEY_LAST_DEVICE, newSettings.lastConnectedDeviceAddress)
+            putString(KEY_LAST_WIFI_HOST, newSettings.lastWifiHost)
+            putString(KEY_LAST_WIFI_HOST_NAME, newSettings.lastWifiHostName)
+            putString(KEY_LAST_TRANSPORT, newSettings.lastTransport.name)
             apply()
         }
         _settings.value = newSettings
     }
 
     fun setLastConnectedDevice(address: String) {
-        if (_settings.value.lastConnectedDeviceAddress == address) return
-        updateSettings(_settings.value.copy(lastConnectedDeviceAddress = address))
+        val current = _settings.value
+        if (current.lastConnectedDeviceAddress == address && current.lastTransport == ConnectionTransport.BLUETOOTH) return
+        updateSettings(current.copy(lastConnectedDeviceAddress = address, lastTransport = ConnectionTransport.BLUETOOTH))
+    }
+
+    fun setLastWifiHost(host: String, name: String) {
+        val current = _settings.value
+        if (current.lastWifiHost == host &&
+            current.lastWifiHostName == name &&
+            current.lastTransport == ConnectionTransport.WIFI
+        ) return
+        updateSettings(
+            current.copy(
+                lastWifiHost = host,
+                lastWifiHostName = name,
+                lastTransport = ConnectionTransport.WIFI
+            )
+        )
     }
 
     /** Restores every preference to its default but keeps the last host and saved snippets. */
@@ -85,7 +116,10 @@ class SettingsRepository(context: Context) {
             UserSettings(
                 snippets = current.snippets,
                 onboardingDone = current.onboardingDone,
-                lastConnectedDeviceAddress = current.lastConnectedDeviceAddress
+                lastConnectedDeviceAddress = current.lastConnectedDeviceAddress,
+                lastWifiHost = current.lastWifiHost,
+                lastWifiHostName = current.lastWifiHostName,
+                lastTransport = current.lastTransport
             )
         )
     }
@@ -116,10 +150,14 @@ class SettingsRepository(context: Context) {
         private const val KEY_LANDSCAPE_KEYBOARD = "landscape_full_keyboard"
         private const val KEY_KEYBOARD_TOUCHPAD = "full_keyboard_touchpad"
         private const val KEY_SHOW_MOUSE_BUTTONS = "show_mouse_buttons"
+        private const val KEY_SHOW_SIDE_BUTTONS = "show_side_buttons"
         private const val KEY_ACCENT = "accent_color"
         private const val KEY_AMOLED = "amoled_black"
         private const val KEY_HOST_OS = "host_os"
         private const val KEY_LAST_DEVICE = "last_device_address"
+        private const val KEY_LAST_WIFI_HOST = "last_wifi_host"
+        private const val KEY_LAST_WIFI_HOST_NAME = "last_wifi_host_name"
+        private const val KEY_LAST_TRANSPORT = "last_transport"
         private const val KEY_AIR_MOUSE_SENSITIVITY = "air_mouse_sensitivity"
         private const val KEY_SNIPPETS = "snippets"
         private const val KEY_ONBOARDING_DONE = "onboarding_done"
