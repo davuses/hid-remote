@@ -41,6 +41,7 @@ class SettingsRepository(context: Context) {
             fullKeyboardTouchpad = prefs.getBoolean(KEY_KEYBOARD_TOUCHPAD, defaults.fullKeyboardTouchpad),
             showMouseButtons = prefs.getBoolean(KEY_SHOW_MOUSE_BUTTONS, defaults.showMouseButtons),
             showSideButtons = prefs.getBoolean(KEY_SHOW_SIDE_BUTTONS, defaults.showSideButtons),
+            volumeButtonsNavigate = prefs.getBoolean(KEY_VOLUME_BUTTONS_NAVIGATE, defaults.volumeButtonsNavigate),
             accent = AccentColor.fromName(prefs.getString(KEY_ACCENT, null)),
             amoledBlack = prefs.getBoolean(KEY_AMOLED, defaults.amoledBlack),
             hostOs = HostOs.fromName(prefs.getString(KEY_HOST_OS, null)),
@@ -73,6 +74,7 @@ class SettingsRepository(context: Context) {
             putBoolean(KEY_KEYBOARD_TOUCHPAD, newSettings.fullKeyboardTouchpad)
             putBoolean(KEY_SHOW_MOUSE_BUTTONS, newSettings.showMouseButtons)
             putBoolean(KEY_SHOW_SIDE_BUTTONS, newSettings.showSideButtons)
+            putBoolean(KEY_VOLUME_BUTTONS_NAVIGATE, newSettings.volumeButtonsNavigate)
             putString(KEY_ACCENT, newSettings.accent.name)
             putBoolean(KEY_AMOLED, newSettings.amoledBlack)
             putString(KEY_HOST_OS, newSettings.hostOs.name)
@@ -151,6 +153,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_KEYBOARD_TOUCHPAD = "full_keyboard_touchpad"
         private const val KEY_SHOW_MOUSE_BUTTONS = "show_mouse_buttons"
         private const val KEY_SHOW_SIDE_BUTTONS = "show_side_buttons"
+        private const val KEY_VOLUME_BUTTONS_NAVIGATE = "volume_buttons_navigate"
         private const val KEY_ACCENT = "accent_color"
         private const val KEY_AMOLED = "amoled_black"
         private const val KEY_HOST_OS = "host_os"

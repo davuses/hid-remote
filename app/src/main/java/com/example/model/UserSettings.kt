@@ -43,6 +43,7 @@ data class UserSettings(
     val fullKeyboardTouchpad: Boolean = true,
     val showMouseButtons: Boolean = true,
     val showSideButtons: Boolean = true,
+    val volumeButtonsNavigate: Boolean = true,
     val accent: AccentColor = AccentColor.CYAN,
     val amoledBlack: Boolean = false,
     val hostOs: HostOs = HostOs.WINDOWS,

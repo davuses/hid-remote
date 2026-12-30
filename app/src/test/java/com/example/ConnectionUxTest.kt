@@ -10,7 +10,9 @@ import com.example.ui.components.title
 import com.example.wifi.WifiHidManager
 import com.example.wifi.WifiHostModel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -105,5 +107,20 @@ class ConnectionUxTest {
         assertEquals(desk, WifiHidManager.selectFallbackHost(listOf(legion, desk), "office-pc"))
         assertNull(WifiHidManager.selectFallbackHost(listOf(legion, desk), "UNKNOWN"))
         assertNull(WifiHidManager.selectFallbackHost(listOf(legion, desk), null))
+    }
+
+    @Test
+    fun settingsRepositoryPersistsVolumeButtonsNavigateAndResetsToTrue() {
+        val repo = SettingsRepository(context)
+        assertTrue(repo.settings.value.volumeButtonsNavigate)
+
+        repo.updateSettings(repo.settings.value.copy(volumeButtonsNavigate = false))
+        assertFalse(repo.settings.value.volumeButtonsNavigate)
+
+        val reloaded = SettingsRepository(context)
+        assertFalse(reloaded.settings.value.volumeButtonsNavigate)
+
+        reloaded.resetToDefaults()
+        assertTrue(reloaded.settings.value.volumeButtonsNavigate)
     }
 }

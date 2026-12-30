@@ -11,6 +11,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.ViewTreeObserver
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -76,6 +77,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.bluetooth.HidConnectionState
 import com.example.model.ConnectionTransport
@@ -100,6 +102,10 @@ import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
 
+    private val hidViewModel: HidRemoteViewModel by lazy {
+        ViewModelProvider(this)[HidRemoteViewModel::class.java]
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // The app is always dark, so system bar icons must always be light.
@@ -109,11 +115,10 @@ class MainActivity : ComponentActivity() {
         )
 
         setContent {
-            val viewModel: HidRemoteViewModel = viewModel()
-            val settings by viewModel.settings.collectAsStateWithLifecycle()
+            val settings by hidViewModel.settings.collectAsStateWithLifecycle()
             MyApplicationTheme(accent = settings.accent, amoled = settings.amoledBlack) {
                 HidRemoteApp(
-                    viewModel = viewModel,
+                    viewModel = hidViewModel,
                     onEnableBluetoothRequested = {
                         try {
                             startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
@@ -122,6 +127,20 @@ class MainActivity : ComponentActivity() {
                     }
                 )
             }
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (hidViewModel.onHardwareKeyEvent(event.keyCode, event.action, event.repeatCount)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) {
+            hidViewModel.releaseVolumeButtons()
         }
     }
 }

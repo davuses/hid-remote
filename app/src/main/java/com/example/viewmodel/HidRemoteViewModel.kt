@@ -29,6 +29,7 @@ import com.example.input.GyroPointer
 import com.example.input.PointerAccelerator
 import com.example.input.ScrollAccumulator
 import com.example.input.TextDiff
+import com.example.input.VolumeButtonNavigator
 import com.example.model.ConnectionTransport
 import com.example.model.HostCommand
 import com.example.model.SettingsRepository
@@ -183,6 +184,9 @@ class HidRemoteViewModel(application: Application) : AndroidViewModel(applicatio
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
     }
+    private val volumeNavigator = VolumeButtonNavigator { forward, pressed ->
+        onSideButton(forward, pressed)
+    }
     private var physicalButtons = 0
     private var backgroundJob: Job? = null
     private var userDisconnectedWifi = false
@@ -198,6 +202,7 @@ class HidRemoteViewModel(application: Application) : AndroidViewModel(applicatio
                 val dpPerTick = SCROLL_DP_PER_TICK / s.scrollSensitivity.coerceAtLeast(0.1f)
                 verticalScroll.dpPerTick = dpPerTick
                 horizontalScroll.dpPerTick = dpPerTick
+                if (!s.volumeButtonsNavigate) volumeNavigator.releaseAll()
             }
         }
 
@@ -236,6 +241,7 @@ class HidRemoteViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 } else {
                     // Host is gone: every held input is implicitly released.
+                    volumeNavigator.clearHeldStateOnly()
                     physicalButtons = 0
                     _isDragLockActive.value = false
                     _isTapDragActive.value = false
@@ -379,6 +385,19 @@ class HidRemoteViewModel(application: Application) : AndroidViewModel(applicatio
     fun onSideButton(forward: Boolean, pressed: Boolean) {
         val mask = (if (forward) HidMouseButtons.FORWARD else HidMouseButtons.BACK).toInt()
         setPhysical(mask, pressed)
+    }
+
+    fun onHardwareKeyEvent(keyCode: Int, action: Int, repeatCount: Int): Boolean =
+        volumeNavigator.onKeyEvent(
+            keyCode = keyCode,
+            action = action,
+            repeatCount = repeatCount,
+            enabled = settings.value.volumeButtonsNavigate,
+            connected = connectionState.value is HidConnectionState.Connected
+        )
+
+    fun releaseVolumeButtons() {
+        volumeNavigator.releaseAll()
     }
 
     fun onMiddleClick() {
@@ -673,6 +692,7 @@ class HidRemoteViewModel(application: Application) : AndroidViewModel(applicatio
      * mice and controllers work normally again. Opening the app reconnects automatically.
      */
     fun onAppBackgrounded() {
+        volumeNavigator.clearHeldStateOnly()
         physicalButtons = 0
         _isDragLockActive.value = false
         _isTapDragActive.value = false

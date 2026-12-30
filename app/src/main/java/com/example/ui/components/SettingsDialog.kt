@@ -38,6 +38,7 @@ import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Code
@@ -295,6 +296,13 @@ private fun PointerSection(settings: UserSettings, onUpdate: ((UserSettings) -> 
             settings.showSideButtons && settings.showMouseButtons,
             { v -> onUpdate { it.copy(showSideButtons = v) } },
             enabled = settings.showMouseButtons
+        )
+        SettingSwitchRow(
+            Icons.AutoMirrored.Rounded.VolumeUp,
+            "Volume keys for Back & Forward",
+            "Volume Up = Back, Volume Down = Forward",
+            settings.volumeButtonsNavigate,
+            { v -> onUpdate { it.copy(volumeButtonsNavigate = v) } }
         )
     }
 }
