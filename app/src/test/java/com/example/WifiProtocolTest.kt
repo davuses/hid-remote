@@ -1,5 +1,7 @@
 package com.example
 
+import com.example.hid.HidConstants
+import com.example.wifi.WifiHidManager
 import com.example.wifi.WifiProtocol
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -86,5 +88,23 @@ class WifiProtocolTest {
         assertNull(WifiProtocol.parseHostPort("192.168.1.5:abc"))
         assertNull(WifiProtocol.parseHostPort("192.168.1.5 bad"))
         assertNull(WifiProtocol.parseHostPort("[::1"))
+    }
+
+    @Test
+    fun `sequence counters are independent per report type and reset cleanly`() {
+        val counters = WifiHidManager.SequenceCounters()
+
+        for (expected in 0 until 40_000) {
+            assertEquals(expected and 0xFFFF, counters.next(HidConstants.REPORT_ID_MOUSE))
+        }
+        assertEquals(0, counters.next(HidConstants.REPORT_ID_KEYBOARD))
+        assertEquals(1, counters.next(HidConstants.REPORT_ID_KEYBOARD))
+        assertEquals(0, counters.next(HidConstants.REPORT_ID_CONSUMER))
+        assertEquals(1, counters.next(HidConstants.REPORT_ID_CONSUMER))
+
+        counters.reset()
+        assertEquals(0, counters.next(HidConstants.REPORT_ID_MOUSE))
+        assertEquals(0, counters.next(HidConstants.REPORT_ID_KEYBOARD))
+        assertEquals(0, counters.next(HidConstants.REPORT_ID_CONSUMER))
     }
 }

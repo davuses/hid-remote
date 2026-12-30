@@ -2,6 +2,7 @@ package com.example.wifi
 
 import android.util.Log
 import com.example.bluetooth.HidConnectionState
+import com.example.hid.HidConstants
 import com.example.hid.HidReportSender
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +49,28 @@ class WifiHidManager {
         }
     }
 
+    internal class SequenceCounters {
+        private val mouse = AtomicInteger(0)
+        private val keyboard = AtomicInteger(0)
+        private val consumer = AtomicInteger(0)
+
+        fun next(reportId: Byte): Int {
+            val counter = when (reportId) {
+                HidConstants.REPORT_ID_MOUSE -> mouse
+                HidConstants.REPORT_ID_KEYBOARD -> keyboard
+                HidConstants.REPORT_ID_CONSUMER -> consumer
+                else -> mouse
+            }
+            return counter.getAndIncrement() and 0xFFFF
+        }
+
+        fun reset() {
+            mouse.set(0)
+            keyboard.set(0)
+            consumer.set(0)
+        }
+    }
+
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val scanExecutor = Executors.newSingleThreadExecutor()
     private val rxExecutor = Executors.newSingleThreadExecutor()
@@ -57,7 +80,7 @@ class WifiHidManager {
     @Volatile private var targetPort: Int = WifiProtocol.DEFAULT_PORT
     @Volatile private var lastPongAtMs: Long = 0L
     @Volatile private var sessionToken: Int = 0
-    private val seq = AtomicInteger(0)
+    private val sequences = SequenceCounters()
     private val pingId = AtomicInteger(1)
     private val scanning = AtomicBoolean(false)
     private val cleaningUp = AtomicBoolean(false)
@@ -94,7 +117,7 @@ class WifiHidManager {
             val s = socket ?: return false
             val addr = targetAddress ?: return false
             return try {
-                val frame = WifiProtocol.encodeHidReport(seq.getAndIncrement() and 0xFFFF, reportId, data)
+                val frame = WifiProtocol.encodeHidReport(sequences.next(reportId), reportId, data)
                 s.send(DatagramPacket(frame, frame.size, addr, targetPort))
                 true
             } catch (e: Exception) {
@@ -197,6 +220,11 @@ class WifiHidManager {
             soTimeout = CONNECT_PING_TIMEOUT_MS
         }
         try {
+            val byeBytes = WifiProtocol.encodeBye()
+            try {
+                newSocket.send(DatagramPacket(byeBytes, byeBytes.size, resolved, port))
+            } catch (_: Exception) {
+            }
             val buf = ByteArray(128)
             for (attempt in 0 until CONNECT_PING_ATTEMPTS) {
                 if (token != sessionToken || cleaningUp.get()) {
@@ -347,7 +375,7 @@ class WifiHidManager {
                     socket = connectedSocket
                     targetAddress = connectedAddr
                     this.targetPort = targetPort
-                    seq.set(0)
+                    sequences.reset()
                     lastPongAtMs = System.currentTimeMillis()
                 }
                 _capsLockOn.value = matchedPong.capsLockOn

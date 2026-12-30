@@ -711,6 +711,7 @@ namespace HidRemoteReceiver
         private Thread _thread;
         private volatile bool _running;
         private string _clientIp;
+        private string _clientEndpoint;
         private long _lastPacketTicks;
         private readonly object _stateLock = new object();
 
@@ -750,6 +751,7 @@ namespace HidRemoteReceiver
                     {
                         stale = true;
                         _clientIp = null;
+                        _clientEndpoint = null;
                     }
                 }
             }
@@ -798,7 +800,7 @@ namespace HidRemoteReceiver
                     if (data.Length < 6) continue;
                     int pingId = (data[4] & 0xFF) | ((data[5] & 0xFF) << 8);
                     bool caps = (Native.GetKeyState(Native.VK_CAPITAL) & 1) != 0;
-                    TrackClient(remote.Address.ToString());
+                    TrackClient(remote);
                     byte[] pong = Protocol.EncodePong(pingId, caps);
                     TrySend(pong, remote);
                     continue;
@@ -807,14 +809,14 @@ namespace HidRemoteReceiver
                 if (type == Protocol.TYPE_BYE)
                 {
                     _input.ReleaseAll();
-                    SetClient(null);
+                    SetClient(null, null);
                     continue;
                 }
 
                 if (type == Protocol.TYPE_HID_REPORT)
                 {
                     if (data.Length < 7) continue;
-                    TrackClient(remote.Address.ToString());
+                    TrackClient(remote);
                     int seq = (data[4] & 0xFF) | ((data[5] & 0xFF) << 8);
                     byte reportId = data[6];
                     _input.ProcessReport(seq, reportId, data, 7, data.Length - 7);
@@ -822,33 +824,42 @@ namespace HidRemoteReceiver
             }
         }
 
-        private void TrackClient(string ip)
+        private void TrackClient(IPEndPoint remote)
         {
-            bool changed = false;
+            string ip = remote.Address.ToString();
+            string endpoint = remote.ToString();
+            bool endpointChanged = false;
+            bool ipChanged = false;
             lock (_stateLock)
             {
                 Interlocked.Exchange(ref _lastPacketTicks, DateTime.UtcNow.Ticks);
+                if (_clientEndpoint != endpoint)
+                {
+                    endpointChanged = (_clientEndpoint != null);
+                    _clientEndpoint = endpoint;
+                }
                 if (_clientIp != ip)
                 {
-                    if (_clientIp != null)
-                    {
-                        _input.ReleaseAll();
-                    }
                     _clientIp = ip;
-                    changed = true;
+                    ipChanged = true;
                 }
             }
-            if (changed)
+            if (endpointChanged)
+            {
+                _input.ReleaseAll();
+            }
+            if (ipChanged)
             {
                 NotifyClient(ip);
             }
         }
 
-        private void SetClient(string ip)
+        private void SetClient(string ip, string endpoint)
         {
             bool changed = false;
             lock (_stateLock)
             {
+                _clientEndpoint = endpoint;
                 if (_clientIp != ip)
                 {
                     _clientIp = ip;
@@ -1299,6 +1310,64 @@ namespace HidRemoteReceiver
                         {
                             Console.WriteLine("SELF-TEST FAILED: BYE did not release held inputs");
                             return 8;
+                        }
+
+                        // 6. Same-IP new-port reconnect resets held buttons and sequences
+                        byte[] highSeqMouse = Protocol.EncodeHidReport(5000, 1, new byte[] { 0x01, 0, 0, 0, 0 });
+                        client.Send(highSeqMouse, highSeqMouse.Length, ep);
+                        for (int i = 0; i < 40; i++)
+                        {
+                            if (server.Input.LastButtons == 0x01) break;
+                            Thread.Sleep(25);
+                        }
+                        if (server.Input.LastButtons != 0x01)
+                        {
+                            Console.WriteLine("SELF-TEST FAILED: high-seq mouse press not applied");
+                            return 9;
+                        }
+
+                        using (UdpClient client2 = new UdpClient())
+                        {
+                            client2.Client.ReceiveTimeout = 2000;
+                            byte[] ping2 = Protocol.EncodePing(0x5678);
+                            client2.Send(ping2, ping2.Length, ep);
+                            byte[] pong2 = client2.Receive(ref from);
+                            if (!Protocol.HasValidHeader(pong2, pong2.Length, out rType) || rType != Protocol.TYPE_PONG)
+                            {
+                                Console.WriteLine("SELF-TEST FAILED: reconnect PONG bad header");
+                                return 10;
+                            }
+                            if (server.Input.HasHeldInputs)
+                            {
+                                Console.WriteLine("SELF-TEST FAILED: reconnect did not release held inputs");
+                                return 11;
+                            }
+
+                            byte[] rightDown = Protocol.EncodeHidReport(0, 1, new byte[] { 0x02, 0, 0, 0, 0 });
+                            client2.Send(rightDown, rightDown.Length, ep);
+                            for (int i = 0; i < 40; i++)
+                            {
+                                if (server.Input.LastButtons == 0x02) break;
+                                Thread.Sleep(25);
+                            }
+                            if (server.Input.LastButtons != 0x02)
+                            {
+                                Console.WriteLine("SELF-TEST FAILED: reconnect seq=0 right click dropped");
+                                return 12;
+                            }
+
+                            byte[] rightUp = Protocol.EncodeHidReport(1, 1, new byte[] { 0x00, 0, 0, 0, 0 });
+                            client2.Send(rightUp, rightUp.Length, ep);
+                            for (int i = 0; i < 40; i++)
+                            {
+                                if (server.Input.LastButtons == 0) break;
+                                Thread.Sleep(25);
+                            }
+                            if (server.Input.LastButtons != 0)
+                            {
+                                Console.WriteLine("SELF-TEST FAILED: reconnect seq=1 right release dropped");
+                                return 13;
+                            }
                         }
                     }
                 }
