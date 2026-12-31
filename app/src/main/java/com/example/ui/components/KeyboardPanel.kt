@@ -47,6 +47,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.ArrowDownward
@@ -56,6 +57,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GridView
@@ -84,9 +86,13 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -103,11 +109,15 @@ import androidx.compose.ui.unit.sp
 import com.example.hid.CharToHidMapper
 import com.example.hid.HidConsumerKeys
 import com.example.hid.HidKeyCodes
+import com.example.model.CustomShortcut
 import com.example.model.HostOs
 import com.example.model.ShortcutAction
+import com.example.model.ShortcutKeyCategory
 import com.example.model.altKeyLabel
 import com.example.model.commandFor
+import com.example.model.customShortcutPresets
 import com.example.model.describe
+import com.example.model.describeKeyCombo
 import com.example.model.superKeyLabel
 import com.example.ui.theme.AppTheme
 import com.example.viewmodel.ModifierState
@@ -140,7 +150,11 @@ fun RemoteKeyboardSheet(
     snippets: List<String> = emptyList(),
     onTypeSnippet: (String) -> Unit = {},
     onSaveSnippet: (String) -> Unit = {},
-    onDeleteSnippet: (String) -> Unit = {}
+    onDeleteSnippet: (String) -> Unit = {},
+    customShortcuts: List<CustomShortcut> = emptyList(),
+    onCustomShortcut: (CustomShortcut) -> Unit = {},
+    onSaveCustomShortcut: (CustomShortcut) -> Unit = {},
+    onDeleteCustomShortcut: (String) -> Unit = {}
 ) {
     val colors = AppTheme.colors
     var selectedTab by rememberSaveable { mutableStateOf(0) }
@@ -211,7 +225,16 @@ fun RemoteKeyboardSheet(
                 when (tab) {
                     0 -> KeysTab(modifierState, capsLockOn, onToggleModifier, onLockModifier, onSendKey, keyHeight)
                     1 -> FnTab(onSendKey, keyHeight)
-                    2 -> ShortcutsTab(hostOs, onSendConsumerKey, onShortcut, keyHeight)
+                    2 -> ShortcutsTab(
+                        hostOs = hostOs,
+                        onSendConsumerKey = onSendConsumerKey,
+                        onShortcut = onShortcut,
+                        keyHeight = keyHeight,
+                        customShortcuts = customShortcuts,
+                        onCustomShortcut = onCustomShortcut,
+                        onSaveCustomShortcut = onSaveCustomShortcut,
+                        onDeleteCustomShortcut = onDeleteCustomShortcut
+                    )
                     else -> DirectTypeTab(
                         onSendText, onStreamText, onTypeClipboard,
                         snippets, onTypeSnippet, onSaveSnippet, onDeleteSnippet
@@ -428,14 +451,22 @@ private val TILE_ACTIONS = listOf(
     ShortcutAction.TASK_MANAGER, ShortcutAction.CLOSE_WINDOW, ShortcutAction.LOCK_SCREEN
 )
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ShortcutsTab(
     hostOs: HostOs,
     onSendConsumerKey: (Int) -> Unit,
     onShortcut: (ShortcutAction) -> Unit,
-    keyHeight: Dp
+    keyHeight: Dp,
+    customShortcuts: List<CustomShortcut>,
+    onCustomShortcut: (CustomShortcut) -> Unit,
+    onSaveCustomShortcut: (CustomShortcut) -> Unit,
+    onDeleteCustomShortcut: (String) -> Unit
 ) {
     val colors = AppTheme.colors
+    var editingShortcut by remember { mutableStateOf<CustomShortcut?>(null) }
+    var showEditor by remember { mutableStateOf(false) }
+
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val columns = (maxWidth / 96.dp).toInt().coerceIn(3, 8)
         val actions = TILE_ACTIONS.filter { hostOs.commandFor(it) != null }
@@ -453,6 +484,76 @@ private fun ShortcutsTab(
                 IconKey(Icons.Rounded.PlayArrow, "Play or pause", Modifier.weight(1f), style = KeyStyle.ACCENT) { onSendConsumerKey(HidConsumerKeys.PLAY_PAUSE) }
                 IconKey(Icons.Rounded.SkipNext, "Next track", Modifier.weight(1f)) { onSendConsumerKey(HidConsumerKeys.NEXT_TRACK) }
             }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp, end = 2.dp, top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Rounded.Bolt, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Custom", color = colors.text, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        if (customShortcuts.isEmpty()) "Add combos like Win + H"
+                        else "Tap to run · long-press to edit",
+                        color = colors.textMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(colors.accentSoft)
+                        .border(1.dp, colors.accent.copy(alpha = 0.5f), RoundedCornerShape(50))
+                        .bounceClick {
+                            editingShortcut = null
+                            showEditor = true
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag("add_custom_shortcut_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.accent, modifier = Modifier.size(15.dp))
+                    Text("Add", color = colors.accent, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            if (customShortcuts.isNotEmpty()) {
+                customShortcuts.chunked(columns).forEach { rowShortcuts ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(KEY_GAP)) {
+                        rowShortcuts.forEach { shortcut ->
+                            ShortcutTile(
+                                label = shortcut.label,
+                                combo = shortcut.describe(hostOs),
+                                icon = Icons.Rounded.Bolt,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("custom_shortcut_${shortcut.id}"),
+                                accentBorder = true,
+                                onLongClick = {
+                                    editingShortcut = shortcut
+                                    showEditor = true
+                                },
+                                onClick = { onCustomShortcut(shortcut) }
+                            )
+                        }
+                        repeat(columns - rowShortcuts.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+                Text(
+                    "Built-in",
+                    color = colors.textMuted,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+                )
+            }
+
             actions.chunked(columns).forEach { rowActions ->
                 Row(horizontalArrangement = Arrangement.spacedBy(KEY_GAP)) {
                     rowActions.forEach { action ->
@@ -475,17 +576,54 @@ private fun ShortcutsTab(
             )
         }
     }
+
+    if (showEditor) {
+        CustomShortcutEditorDialog(
+            hostOs = hostOs,
+            initial = editingShortcut,
+            onDismiss = { showEditor = false },
+            onSave = { shortcut ->
+                onSaveCustomShortcut(shortcut)
+                showEditor = false
+            },
+            onDelete = editingShortcut?.let { existing ->
+                {
+                    onDeleteCustomShortcut(existing.id)
+                    showEditor = false
+                }
+            }
+        )
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ShortcutTile(label: String, combo: String, icon: ImageVector, modifier: Modifier, onClick: () -> Unit) {
+private fun ShortcutTile(
+    label: String,
+    combo: String,
+    icon: ImageVector,
+    modifier: Modifier,
+    accentBorder: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit
+) {
     val colors = AppTheme.colors
+    val borderColor = if (accentBorder) colors.accent.copy(alpha = 0.4f) else colors.outline
+    val clickModifier = if (onLongClick != null) {
+        Modifier.combinedClickable(
+            role = Role.Button,
+            onLongClick = onLongClick,
+            onClick = onClick
+        )
+    } else {
+        Modifier.bounceClick(onClick = onClick)
+    }
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
             .background(colors.surfaceHigh)
-            .border(1.dp, colors.outline, RoundedCornerShape(16.dp))
-            .bounceClick(onClick = onClick)
+            .border(1.dp, borderColor, RoundedCornerShape(16.dp))
+            .then(clickModifier)
             .padding(horizontal = 6.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -493,6 +631,279 @@ private fun ShortcutTile(label: String, combo: String, icon: ImageVector, modifi
         Spacer(Modifier.height(4.dp))
         Text(label, color = colors.text, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(combo, color = colors.textMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+private fun CustomShortcutEditorDialog(
+    hostOs: HostOs,
+    initial: CustomShortcut?,
+    onDismiss: () -> Unit,
+    onSave: (CustomShortcut) -> Unit,
+    onDelete: (() -> Unit)?
+) {
+    val colors = AppTheme.colors
+    var label by remember(initial?.id) { mutableStateOf(initial?.label.orEmpty()) }
+    var modifiers by remember(initial?.id) { mutableIntStateOf(initial?.modifiers ?: 0) }
+    var keyCode by remember(initial?.id) { mutableStateOf(initial?.keyCode ?: HidKeyCodes.NONE) }
+    var selectedCategory by remember(initial?.id) {
+        mutableStateOf(
+            if (initial != null && initial.keyCode != HidKeyCodes.NONE) {
+                ShortcutKeyCategory.categoryFor(initial.keyCode)
+            } else {
+                ShortcutKeyCategory.LETTERS
+            }
+        )
+    }
+
+    val isValid = (modifiers and 0xFF) != 0 || keyCode != HidKeyCodes.NONE
+    val preview = if (isValid) hostOs.describeKeyCombo(modifiers, keyCode) else "Choose a modifier or key"
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        AppCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 460.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (initial == null) "New shortcut" else "Edit shortcut",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.text,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconAction(Icons.Rounded.Close, "Close", onDismiss, size = 34.dp)
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (isValid) colors.accentSoft else colors.surfaceHigh)
+                        .border(1.dp, if (isValid) colors.accent.copy(alpha = 0.5f) else colors.outline, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .testTag("shortcut_preview"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        preview,
+                        color = if (isValid) colors.accent else colors.textMuted,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (initial == null) {
+                    val presets = remember(hostOs) { customShortcutPresets(hostOs) }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Quick presets", color = colors.textMuted, style = MaterialTheme.typography.labelSmall)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            presets.forEach { preset ->
+                                val presetCombo = hostOs.describeKeyCombo(preset.modifiers, preset.keyCode)
+                                Text(
+                                    "${preset.label} · $presetCombo",
+                                    color = colors.textSecondary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(colors.surfaceHigh)
+                                        .border(1.dp, colors.outline, RoundedCornerShape(50))
+                                        .bounceClick {
+                                            label = preset.label
+                                            modifiers = preset.modifiers
+                                            keyCode = preset.keyCode
+                                            if (preset.keyCode != HidKeyCodes.NONE) {
+                                                selectedCategory = ShortcutKeyCategory.categoryFor(preset.keyCode)
+                                            }
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    placeholder = { Text("Name (optional, e.g. Voice typing)", color = colors.textMuted) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("shortcut_label_field"),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = colors.surfaceHigh,
+                        unfocusedContainerColor = colors.surfaceHigh,
+                        focusedBorderColor = colors.accent,
+                        unfocusedBorderColor = colors.outline,
+                        focusedTextColor = colors.text,
+                        unfocusedTextColor = colors.text,
+                        cursorColor = colors.accent
+                    )
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Modifiers", color = colors.textMuted, style = MaterialTheme.typography.labelSmall)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val modDefs = listOf(
+                            Triple("Ctrl", HidKeyCodes.MOD_LEFT_CTRL.toInt(), "mod_ctrl"),
+                            Triple("Shift", HidKeyCodes.MOD_LEFT_SHIFT.toInt(), "mod_shift"),
+                            Triple(hostOs.altKeyLabel.lowercase().replaceFirstChar { it.uppercase() }, HidKeyCodes.MOD_LEFT_ALT.toInt(), "mod_alt"),
+                            Triple(hostOs.superKeyLabel.lowercase().replaceFirstChar { it.uppercase() }, HidKeyCodes.MOD_LEFT_GUI.toInt(), "mod_gui")
+                        )
+                        modDefs.forEach { (modLabel, bit, tag) ->
+                            val selected = (modifiers and bit) != 0
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (selected) colors.accent else colors.surfaceHigh)
+                                    .border(1.dp, if (selected) colors.accent else colors.outline, RoundedCornerShape(12.dp))
+                                    .bounceClick { modifiers = modifiers xor bit }
+                                    .testTag(tag),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    modLabel,
+                                    color = if (selected) colors.onAccent else colors.textSecondary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Key", color = colors.textMuted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                        val noneSelected = keyCode == HidKeyCodes.NONE
+                        Text(
+                            "None",
+                            color = if (noneSelected) colors.onAccent else colors.textSecondary,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (noneSelected) colors.accent else colors.surfaceHigh)
+                                .border(1.dp, if (noneSelected) colors.accent else colors.outline, RoundedCornerShape(50))
+                                .bounceClick { keyCode = HidKeyCodes.NONE }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    SegmentedControl(
+                        options = ShortcutKeyCategory.entries.map { it.label },
+                        selectedIndex = ShortcutKeyCategory.entries.indexOf(selectedCategory),
+                        onSelect = { idx -> selectedCategory = ShortcutKeyCategory.entries[idx] },
+                        height = 34.dp
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        selectedCategory.keys.chunked(selectedCategory.columns).forEach { rowKeys ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                rowKeys.forEach { option ->
+                                    val selected = keyCode == option.keyCode
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(36.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (selected) colors.accent else colors.surfaceHigh)
+                                            .border(1.dp, if (selected) colors.accent else colors.outline, RoundedCornerShape(10.dp))
+                                            .bounceClick { keyCode = option.keyCode },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            option.label,
+                                            color = if (selected) colors.onAccent else colors.text,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                                repeat(selectedCategory.columns - rowKeys.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (onDelete != null) {
+                        IconAction(
+                            icon = Icons.Rounded.Delete,
+                            contentDescription = "Delete shortcut",
+                            onClick = onDelete,
+                            tint = colors.danger,
+                            size = 48.dp,
+                            modifier = Modifier.testTag("delete_custom_shortcut_button")
+                        )
+                    }
+                    PrimaryButton(
+                        text = "Cancel",
+                        onClick = onDismiss,
+                        tonal = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    PrimaryButton(
+                        text = "Save",
+                        enabled = isValid,
+                        onClick = {
+                            onSave(
+                                CustomShortcut(
+                                    id = initial?.id ?: CustomShortcut.newId(),
+                                    label = label,
+                                    modifiers = modifiers and 0xFF,
+                                    keyCode = keyCode
+                                )
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("save_custom_shortcut_button")
+                    )
+                }
+            }
+        }
     }
 }
 

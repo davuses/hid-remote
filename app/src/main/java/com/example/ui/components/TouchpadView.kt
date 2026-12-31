@@ -74,8 +74,11 @@ import kotlin.math.hypot
 
 private const val TAP_TIMEOUT_MS = 220L
 private const val MULTI_TAP_TIMEOUT_MS = 300L
-private const val DOUBLE_TAP_WINDOW_MS = 200L
+private const val DOUBLE_TAP_WINDOW_MS = 250L
 private const val DOUBLE_TAP_RADIUS_DP = 64f
+private const val DRAG_SLOP_DP = 5f
+private const val TAP_JITTER_DP = 3.5f
+private const val TAP_JITTER_WINDOW_MS = 110L
 private const val SWIPE_DISTANCE_DP = 56f
 private const val AXIS_LOCK_RATIO = 1.8f
 private const val FLING_MIN_DP_PER_MS = 0.35f
@@ -83,6 +86,7 @@ private const val FLING_STOP_DP_PER_MS = 0.02f
 private const val FLING_DECAY_TAU_MS = 325f
 
 private enum class ScrollAxis { UNDECIDED, FREE, VERTICAL, HORIZONTAL }
+private data class BufferedMove(val dxDp: Float, val dyDp: Float, val timeMs: Long)
 
 @Composable
 fun TouchpadView(
@@ -241,6 +245,10 @@ fun TouchpadView(
                     }
                     pendingTap = null
 
+                    val dragSlop = minOf(slop, DRAG_SLOP_DP * pxPerDp)
+                    val tapJitterSlop = minOf(slop, TAP_JITTER_DP * pxPerDp)
+                    val bufferedMoves = ArrayList<BufferedMove>(16)
+                    var tap1Gated = !candidate && currentTapToClick
                     var maxPointers = 1
                     var travel = 0f
                     var dragging = false
@@ -271,6 +279,8 @@ fun TouchpadView(
 
                         if (pressed.size > maxPointers) {
                             maxPointers = pressed.size
+                            bufferedMoves.clear()
+                            tap1Gated = false
                             if (candidate && !dragging) {
                                 tap(1, 1) // the earlier single tap was real; this is a new gesture
                                 candidate = false
@@ -282,12 +292,41 @@ fun TouchpadView(
                                 val c = pressed[0]
                                 if (c.previousPressed) {
                                     val d = c.position - c.previousPosition
-                                    travel += d.getDistance()
-                                    if (candidate && !dragging && travel > slop) {
-                                        dragging = true
-                                        tapDrag(true)
+                                    if (d != Offset.Zero) {
+                                        travel += d.getDistance()
+                                        val dxDp = d.x / pxPerDp
+                                        val dyDp = d.y / pxPerDp
+                                        when {
+                                            candidate && !dragging -> {
+                                                bufferedMoves += BufferedMove(dxDp, dyDp, c.uptimeMillis)
+                                                if (travel > dragSlop) {
+                                                    dragging = true
+                                                    tapDrag(true)
+                                                    for (m in bufferedMoves) {
+                                                        pointerMove(m.dxDp, m.dyDp, m.timeMs)
+                                                    }
+                                                    bufferedMoves.clear()
+                                                }
+                                            }
+                                            tap1Gated -> {
+                                                bufferedMoves += BufferedMove(dxDp, dyDp, c.uptimeMillis)
+                                                if (travel > tapJitterSlop || c.uptimeMillis - start >= TAP_JITTER_WINDOW_MS) {
+                                                    tap1Gated = false
+                                                    for (m in bufferedMoves) {
+                                                        pointerMove(m.dxDp, m.dyDp, m.timeMs)
+                                                    }
+                                                    bufferedMoves.clear()
+                                                }
+                                            }
+                                            else -> pointerMove(dxDp, dyDp, c.uptimeMillis)
+                                        }
+                                    } else if (tap1Gated && c.uptimeMillis - start >= TAP_JITTER_WINDOW_MS) {
+                                        tap1Gated = false
+                                        for (m in bufferedMoves) {
+                                            pointerMove(m.dxDp, m.dyDp, m.timeMs)
+                                        }
+                                        bufferedMoves.clear()
                                     }
-                                    if (d != Offset.Zero) pointerMove(d.x / pxPerDp, d.y / pxPerDp, c.uptimeMillis)
                                 }
                             }
 
@@ -361,12 +400,13 @@ fun TouchpadView(
                         dragging -> tapDrag(false)
 
                         maxPointers == 1 -> {
-                            val isTap = travel <= slop && duration < TAP_TIMEOUT_MS
+                            bufferedMoves.clear()
                             if (candidate) {
                                 // Second tap in quick succession: a double-click. A long still
                                 // hold after a tap just completes the first click.
+                                val isTap = travel <= dragSlop && duration < TAP_TIMEOUT_MS
                                 tap(1, if (isTap) 2 else 1)
-                            } else if (isTap && currentTapToClick) {
+                            } else if (travel <= slop && duration < TAP_TIMEOUT_MS && currentTapToClick) {
                                 if (tapDragEnabled) {
                                     lastTapUpTime = endTime
                                     lastTapPos = endPos

@@ -47,6 +47,7 @@ class SettingsRepository(context: Context) {
             hostOs = HostOs.fromName(prefs.getString(KEY_HOST_OS, null)),
             airMouseSensitivity = prefs.getFloat(KEY_AIR_MOUSE_SENSITIVITY, defaults.airMouseSensitivity),
             snippets = decodeSnippets(prefs.getString(KEY_SNIPPETS, null)),
+            customShortcuts = CustomShortcut.decodeList(prefs.getString(KEY_CUSTOM_SHORTCUTS, null)),
             onboardingDone = prefs.getBoolean(KEY_ONBOARDING_DONE, defaults.onboardingDone),
             lastConnectedDeviceAddress = prefs.getString(KEY_LAST_DEVICE, null),
             lastWifiHost = lastWifiHost,
@@ -80,6 +81,7 @@ class SettingsRepository(context: Context) {
             putString(KEY_HOST_OS, newSettings.hostOs.name)
             putFloat(KEY_AIR_MOUSE_SENSITIVITY, newSettings.airMouseSensitivity)
             putString(KEY_SNIPPETS, JSONArray(newSettings.snippets).toString())
+            putString(KEY_CUSTOM_SHORTCUTS, CustomShortcut.encodeList(newSettings.customShortcuts))
             putBoolean(KEY_ONBOARDING_DONE, newSettings.onboardingDone)
             putString(KEY_LAST_DEVICE, newSettings.lastConnectedDeviceAddress)
             putString(KEY_LAST_WIFI_HOST, newSettings.lastWifiHost)
@@ -117,6 +119,7 @@ class SettingsRepository(context: Context) {
         updateSettings(
             UserSettings(
                 snippets = current.snippets,
+                customShortcuts = current.customShortcuts,
                 onboardingDone = current.onboardingDone,
                 lastConnectedDeviceAddress = current.lastConnectedDeviceAddress,
                 lastWifiHost = current.lastWifiHost,
@@ -163,6 +166,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_LAST_TRANSPORT = "last_transport"
         private const val KEY_AIR_MOUSE_SENSITIVITY = "air_mouse_sensitivity"
         private const val KEY_SNIPPETS = "snippets"
+        private const val KEY_CUSTOM_SHORTCUTS = "custom_shortcuts"
         private const val KEY_ONBOARDING_DONE = "onboarding_done"
     }
 }

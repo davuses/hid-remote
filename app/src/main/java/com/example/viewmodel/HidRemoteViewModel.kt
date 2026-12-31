@@ -31,6 +31,7 @@ import com.example.input.ScrollAccumulator
 import com.example.input.TextDiff
 import com.example.input.VolumeButtonNavigator
 import com.example.model.ConnectionTransport
+import com.example.model.CustomShortcut
 import com.example.model.HostCommand
 import com.example.model.SettingsRepository
 import com.example.model.ShortcutAction
@@ -540,6 +541,37 @@ class HidRemoteViewModel(application: Application) : AndroidViewModel(applicatio
     fun deleteSnippet(text: String) {
         updateSettings { s -> s.copy(snippets = s.snippets.filterNot { it == text }) }
         localMessages.tryEmit("Snippet removed")
+    }
+
+    fun performCustomShortcut(shortcut: CustomShortcut) {
+        if (!shortcut.isValid) return
+        haptic(Haptic.CLICK)
+        activeSender.tapKey(shortcut.modifiers, shortcut.keyCode)
+    }
+
+    fun saveCustomShortcut(shortcut: CustomShortcut) {
+        if (!shortcut.isValid) return
+        val resolvedLabel = shortcut.label.trim().ifEmpty { shortcut.describe(settings.value.hostOs) }
+        val normalized = shortcut.copy(label = resolvedLabel, modifiers = shortcut.modifiers and 0xFF)
+        val current = settings.value.customShortcuts
+        if (current.any { it.id == normalized.id }) {
+            updateSettings { s ->
+                s.copy(customShortcuts = s.customShortcuts.map { if (it.id == normalized.id) normalized else it })
+            }
+            localMessages.tryEmit("Shortcut updated")
+        } else {
+            if (current.size >= CustomShortcut.MAX_COUNT) {
+                localMessages.tryEmit("Maximum ${CustomShortcut.MAX_COUNT} custom shortcuts reached")
+                return
+            }
+            updateSettings { s -> s.copy(customShortcuts = s.customShortcuts + normalized) }
+            localMessages.tryEmit("Shortcut saved")
+        }
+    }
+
+    fun deleteCustomShortcut(id: String) {
+        updateSettings { s -> s.copy(customShortcuts = s.customShortcuts.filterNot { it.id == id }) }
+        localMessages.tryEmit("Shortcut removed")
     }
 
     fun completeOnboarding() {

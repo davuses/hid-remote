@@ -535,7 +535,11 @@ private fun RemoteScreen(
                 snippets = settings.snippets,
                 onTypeSnippet = { viewModel.typeSnippet(it) },
                 onSaveSnippet = { viewModel.saveSnippet(it) },
-                onDeleteSnippet = { viewModel.deleteSnippet(it) }
+                onDeleteSnippet = { viewModel.deleteSnippet(it) },
+                customShortcuts = settings.customShortcuts,
+                onCustomShortcut = { viewModel.performCustomShortcut(it) },
+                onSaveCustomShortcut = { viewModel.saveCustomShortcut(it) },
+                onDeleteCustomShortcut = { viewModel.deleteCustomShortcut(it) }
             )
         }
 

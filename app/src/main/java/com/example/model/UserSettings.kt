@@ -51,6 +51,8 @@ data class UserSettings(
     val airMouseSensitivity: Float = 1.0f,
     /** Saved phrases typed on the host with one tap from the Type tab. */
     val snippets: List<String> = emptyList(),
+    /** User-defined keyboard shortcuts shown in the Shortcuts tab. */
+    val customShortcuts: List<CustomShortcut> = emptyList(),
     /** False until the welcome screen has been completed once. */
     val onboardingDone: Boolean = false,
     val lastConnectedDeviceAddress: String? = null,

@@ -56,12 +56,14 @@ class HidReportSender(private val transport: Transport, looper: Looper? = null) 
     private val handler = Handler(looper ?: thread!!.looper)
 
     // ---- Motion accumulator (any thread, guarded by lock) ----
+    private data class MotionSnapshot(val dx: Int, val dy: Int, val wheel: Int, val pan: Int)
     private val lock = Any()
     private var pendingX = 0
     private var pendingY = 0
     private var pendingWheel = 0
     private var pendingPan = 0
     private var flushScheduled = false
+    private var mouseBarrierCount = 0
     @Volatile private var lastMouseSendAt = -transport.motionIntervalMs
     @Volatile private var motionIntervalMs = transport.motionIntervalMs
     private var cleanMotionSends = 0
@@ -72,7 +74,7 @@ class HidReportSender(private val transport: Transport, looper: Looper? = null) 
     private var stickyModifiers = 0
     private val heldKeys = LinkedHashMap<Byte, Int>() // keyCode -> modifiers held with it
 
-    private class Op(val gapAfterMs: Long, val action: () -> Unit)
+    private class Op(val gapAfterMs: Long, val isMouseBarrierEnd: Boolean = false, val action: () -> Unit)
     private val ops = ArrayDeque<Op>()
     private var draining = false
 
@@ -101,53 +103,64 @@ class HidReportSender(private val transport: Transport, looper: Looper? = null) 
             pendingY += dy
             pendingWheel += wheel
             pendingPan += pan
-            if (flushScheduled) return
+            if (mouseBarrierCount > 0 || flushScheduled) return
             flushScheduled = true
         }
         val wait = motionIntervalMs - (SystemClock.uptimeMillis() - lastMouseSendAt)
         if (wait > 0) handler.postDelayed(flushRunnable, wait) else handler.post(flushRunnable)
     }
 
-    private fun flushMotion(flushAll: Boolean = false) {
-        if (flushAll) {
-            handler.removeCallbacks(flushRunnable)
-            val x: Int
-            val y: Int
-            val w: Int
-            val p: Int
-            synchronized(lock) {
-                x = pendingX; y = pendingY; w = pendingWheel; p = pendingPan
-                pendingX = 0; pendingY = 0; pendingWheel = 0; pendingPan = 0
-                flushScheduled = false
-            }
-            val chunks = HidReports.splitMotion(x, y, w, p)
-            for (i in chunks.indices) {
-                val chunk = chunks[i]
-                if (!sendMotion(chunk.dx, chunk.dy, chunk.wheel, chunk.pan)) {
-                    if (i + 1 < chunks.size) {
-                        var remX = 0
-                        var remY = 0
-                        var remW = 0
-                        var remP = 0
-                        for (j in (i + 1) until chunks.size) {
-                            val r = chunks[j]
-                            remX += r.dx
-                            remY += r.dy
-                            remW += r.wheel
-                            remP += r.pan
-                        }
-                        synchronized(lock) {
-                            pendingX = (pendingX + remX).coerceIn(-MAX_PENDING_REQUEUE, MAX_PENDING_REQUEUE)
-                            pendingY = (pendingY + remY).coerceIn(-MAX_PENDING_REQUEUE, MAX_PENDING_REQUEUE)
-                            pendingWheel = (pendingWheel + remW).coerceIn(-MAX_PENDING_REQUEUE, MAX_PENDING_REQUEUE)
-                            pendingPan = (pendingPan + remP).coerceIn(-MAX_PENDING_REQUEUE, MAX_PENDING_REQUEUE)
-                            flushScheduled = true
-                        }
+    private fun flushSnapshot(snap: MotionSnapshot) {
+        handler.removeCallbacks(flushRunnable)
+        val chunks = HidReports.splitMotion(snap.dx, snap.dy, snap.wheel, snap.pan)
+        for (i in chunks.indices) {
+            val chunk = chunks[i]
+            if (!sendMotion(chunk.dx, chunk.dy, chunk.wheel, chunk.pan)) {
+                if (i + 1 < chunks.size) {
+                    var remX = 0
+                    var remY = 0
+                    var remW = 0
+                    var remP = 0
+                    for (j in (i + 1) until chunks.size) {
+                        val r = chunks[j]
+                        remX += r.dx
+                        remY += r.dy
+                        remW += r.wheel
+                        remP += r.pan
                     }
-                    break
+                    synchronized(lock) {
+                        pendingX = (pendingX + remX).coerceIn(-MAX_PENDING_REQUEUE, MAX_PENDING_REQUEUE)
+                        pendingY = (pendingY + remY).coerceIn(-MAX_PENDING_REQUEUE, MAX_PENDING_REQUEUE)
+                        pendingWheel = (pendingWheel + remW).coerceIn(-MAX_PENDING_REQUEUE, MAX_PENDING_REQUEUE)
+                        pendingPan = (pendingPan + remP).coerceIn(-MAX_PENDING_REQUEUE, MAX_PENDING_REQUEUE)
+                        flushScheduled = true
+                    }
                 }
+                break
             }
-            return
+        }
+    }
+
+    private fun releaseMouseBarrier() {
+        val shouldFlush: Boolean
+        synchronized(lock) {
+            mouseBarrierCount = (mouseBarrierCount - 1).coerceAtLeast(0)
+            shouldFlush = mouseBarrierCount == 0 && !flushScheduled &&
+                (pendingX != 0 || pendingY != 0 || pendingWheel != 0 || pendingPan != 0)
+            if (shouldFlush) flushScheduled = true
+        }
+        if (shouldFlush) {
+            val wait = motionIntervalMs - (SystemClock.uptimeMillis() - lastMouseSendAt)
+            if (wait > 0) handler.postDelayed(flushRunnable, wait) else handler.post(flushRunnable)
+        }
+    }
+
+    private fun flushMotion() {
+        synchronized(lock) {
+            if (mouseBarrierCount > 0) {
+                flushScheduled = false
+                return
+            }
         }
 
         val remaining = motionIntervalMs - (SystemClock.uptimeMillis() - lastMouseSendAt)
@@ -244,7 +257,7 @@ class HidReportSender(private val transport: Transport, looper: Looper? = null) 
     }
 
     /** Buttons that stay down until changed again (physical buttons, drag lock, tap-drag). */
-    fun setHeldButtons(mask: Int) = enqueue(Op(0) {
+    fun setHeldButtons(mask: Int) = enqueueMouse(Op(0) {
         heldButtons = mask
         if (buttons != mask) {
             buttons = mask
@@ -264,7 +277,7 @@ class HidReportSender(private val transport: Transport, looper: Looper? = null) 
                 sendMouse()
             }
         }
-        enqueue(*sequence.toTypedArray())
+        enqueueMouse(*sequence.toTypedArray())
     }
 
     // ------------------------------------------------------------------
@@ -355,7 +368,11 @@ class HidReportSender(private val transport: Transport, looper: Looper? = null) 
             flushScheduled = false
         }
         handler.post {
+            val removedBarriers = ops.count { it.isMouseBarrierEnd }
             ops.clear()
+            synchronized(lock) {
+                mouseBarrierCount = (mouseBarrierCount - removedBarriers).coerceAtLeast(0)
+            }
             handler.removeCallbacks(flushRunnable)
             handler.removeCallbacks(drainRunnable)
             handler.removeCallbacks(syncRunnable)
@@ -391,11 +408,34 @@ class HidReportSender(private val transport: Transport, looper: Looper? = null) 
         }
     }
 
+    private fun enqueueMouse(vararg newOps: Op) {
+        val preMotion: MotionSnapshot?
+        synchronized(lock) {
+            if (pendingX != 0 || pendingY != 0 || pendingWheel != 0 || pendingPan != 0) {
+                preMotion = MotionSnapshot(pendingX, pendingY, pendingWheel, pendingPan)
+                pendingX = 0; pendingY = 0; pendingWheel = 0; pendingPan = 0
+            } else {
+                preMotion = null
+            }
+            flushScheduled = false
+            mouseBarrierCount++
+        }
+        val wrapped = ArrayList<Op>(newOps.size + if (preMotion != null) 2 else 1)
+        if (preMotion != null) {
+            wrapped.add(Op(0) { flushSnapshot(preMotion) })
+        }
+        wrapped.addAll(newOps)
+        wrapped.add(Op(0, isMouseBarrierEnd = true) { releaseMouseBarrier() })
+        handler.post {
+            ops.addAll(wrapped)
+            if (!draining) drain()
+        }
+    }
+
     private fun drain() {
         draining = true
         while (ops.isNotEmpty()) {
             val op = ops.removeFirst()
-            flushMotion(flushAll = true)
             op.action()
             if (op.gapAfterMs > 0 && ops.isNotEmpty()) {
                 handler.postDelayed(drainRunnable, op.gapAfterMs)

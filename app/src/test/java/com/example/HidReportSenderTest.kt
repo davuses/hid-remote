@@ -201,4 +201,56 @@ class HidReportSenderTest {
             flushedMotionIndex < firstClickIndex
         )
     }
+
+    @Test
+    fun `motion immediately after setHeldButtons is sent with button held down`() {
+        val transport = FakeTransport()
+        val sender = HidReportSender(transport, Looper.getMainLooper())
+        val left = HidMouseButtons.LEFT.toInt()
+
+        sender.setHeldButtons(left)
+        sender.move(15, 0)
+        advance(0)
+        advance(40)
+        sender.shutdown()
+
+        assertTrue("Expected at least 2 reports, got ${transport.reports}", transport.reports.size >= 2)
+        val buttonDown = transport.reports[0]
+        assertEquals(left, buttonDown.buttons)
+        assertEquals(0, buttonDown.dx)
+
+        val motion = transport.reports.firstOrNull { it.dx == 15 }
+        assertTrue("Expected dx=15 motion report, got ${transport.reports}", motion != null)
+        assertEquals("Motion after setHeldButtons must carry held button", left, motion!!.buttons)
+    }
+
+    @Test
+    fun `motion before during and after setHeldButtons preserves strict causal ordering`() {
+        val transport = FakeTransport()
+        val sender = HidReportSender(transport, Looper.getMainLooper())
+        val left = HidMouseButtons.LEFT.toInt()
+
+        sender.move(1, 0)
+        advance(0)
+
+        sender.move(4, 0)
+        sender.setHeldButtons(left)
+        sender.move(15, 0)
+        sender.setHeldButtons(0)
+        sender.move(3, 0)
+        advance(60)
+        sender.shutdown()
+
+        val preIdx = transport.reports.indexOfFirst { it.buttons == 0 && it.dx == 4 }
+        val downIdx = transport.reports.indexOfFirst { it.buttons == left && it.dx == 0 }
+        val dragIdx = transport.reports.indexOfFirst { it.buttons == left && it.dx == 15 }
+        val upIdx = transport.reports.indexOfFirst { it.buttons == 0 && it.dx == 0 }
+        val postIdx = transport.reports.indexOfFirst { it.buttons == 0 && it.dx == 3 }
+
+        assertTrue("Missing expected report in ${transport.reports}", listOf(preIdx, downIdx, dragIdx, upIdx, postIdx).all { it >= 0 })
+        assertTrue(
+            "Ordering broken ($preIdx, $downIdx, $dragIdx, $upIdx, $postIdx) in ${transport.reports}",
+            preIdx < downIdx && downIdx < dragIdx && dragIdx < upIdx && upIdx < postIdx
+        )
+    }
 }

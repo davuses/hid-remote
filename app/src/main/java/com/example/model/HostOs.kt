@@ -168,17 +168,20 @@ fun HostOs.describe(action: ShortcutAction): String = when (val cmd = commandFor
         HidConsumerKeys.MENU -> "Menu"
         else -> "Media key"
     }
-    is HostCommand.Key -> {
-        val mac = this == HostOs.MAC
-        val parts = buildList {
-            if (cmd.modifiers and CTRL != 0) add(if (mac) "⌃" else "Ctrl")
-            if (cmd.modifiers and ALT != 0) add(if (mac) "⌥" else "Alt")
-            if (cmd.modifiers and SHIFT != 0) add(if (mac) "⇧" else "Shift")
-            if (cmd.modifiers and GUI != 0) add(if (mac) "⌘" else superKeyLabel.lowercase().replaceFirstChar { it.uppercase() })
-            keyName(cmd.keyCode)?.let { add(it) }
-        }
-        parts.joinToString(if (mac) " " else " + ")
+    is HostCommand.Key -> describeKeyCombo(cmd.modifiers, cmd.keyCode)
+}
+
+/** Human-readable label for a raw HID modifier bitmask and key code on this host. */
+fun HostOs.describeKeyCombo(modifiers: Int, keyCode: Byte): String {
+    val mac = this == HostOs.MAC
+    val parts = buildList {
+        if (modifiers and CTRL != 0) add(if (mac) "⌃" else "Ctrl")
+        if (modifiers and ALT != 0) add(if (mac) "⌥" else "Alt")
+        if (modifiers and SHIFT != 0) add(if (mac) "⇧" else "Shift")
+        if (modifiers and GUI != 0) add(if (mac) "⌘" else superKeyLabel.lowercase().replaceFirstChar { it.uppercase() })
+        keyName(keyCode)?.let { add(it) }
     }
+    return parts.joinToString(if (mac) " " else " + ")
 }
 
 private fun keyName(code: Byte): String? = when (code) {
@@ -191,8 +194,25 @@ private fun keyName(code: Byte): String? = when (code) {
     HidKeyCodes.KEY_ESCAPE -> "Esc"
     HidKeyCodes.KEY_SPACE -> "Space"
     HidKeyCodes.KEY_ENTER -> "Enter"
+    HidKeyCodes.KEY_BACKSPACE -> "Bksp"
+    HidKeyCodes.KEY_DELETE -> "Del"
+    HidKeyCodes.KEY_INSERT -> "Ins"
+    HidKeyCodes.KEY_HOME -> "Home"
+    HidKeyCodes.KEY_END -> "End"
+    HidKeyCodes.KEY_CAPSLOCK -> "Caps"
+    HidKeyCodes.KEY_SCROLLLOCK -> "ScrLk"
+    HidKeyCodes.KEY_PAUSE -> "Pause"
+    HidKeyCodes.KEY_GRAVE -> "`"
     HidKeyCodes.KEY_EQUAL -> "="
     HidKeyCodes.KEY_MINUS -> "−"
+    HidKeyCodes.KEY_LEFTBRACE -> "["
+    HidKeyCodes.KEY_RIGHTBRACE -> "]"
+    HidKeyCodes.KEY_BACKSLASH -> "\\"
+    HidKeyCodes.KEY_SEMICOLON -> ";"
+    HidKeyCodes.KEY_APOSTROPHE -> "'"
+    HidKeyCodes.KEY_COMMA -> ","
+    HidKeyCodes.KEY_DOT -> "."
+    HidKeyCodes.KEY_SLASH -> "/"
     HidKeyCodes.KEY_SYSRQ -> "PrtSc"
     HidKeyCodes.KEY_PAGEUP -> "PgUp"
     HidKeyCodes.KEY_PAGEDOWN -> "PgDn"
