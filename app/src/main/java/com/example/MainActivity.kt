@@ -50,7 +50,10 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Snackbar
@@ -64,10 +67,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
@@ -155,6 +161,16 @@ private fun Context.findActivity(): Activity? {
     return null
 }
 
+internal fun computeBackExclusionRect(
+    widthPx: Float,
+    heightPx: Float,
+    maxBandHeightPx: Float
+): Rect {
+    val bandHeight = minOf(heightPx, maxBandHeightPx)
+    val top = ((heightPx - bandHeight) * 0.45f).coerceAtLeast(0f)
+    return Rect(0f, top, widthPx, top + bandHeight)
+}
+
 @Composable
 fun HidRemoteApp(
     viewModel: HidRemoteViewModel = viewModel(),
@@ -173,6 +189,7 @@ fun HidRemoteApp(
     val isTapDragActive by viewModel.isTapDragActive.collectAsStateWithLifecycle()
     val isAirMouseActive by viewModel.isAirMouseActive.collectAsStateWithLifecycle()
     val isLandscapeMouseMode by viewModel.isLandscapeMouseMode.collectAsStateWithLifecycle()
+    val isBackGestureLocked by viewModel.isBackGestureLocked.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -222,7 +239,11 @@ fun HidRemoteApp(
         if (currentImmersiveBars) applySystemBars(true)
     }
 
-    BackHandler(enabled = screen != AppScreen.REMOTE) { viewModel.navigateBack() }
+    BackHandler(enabled = screen != AppScreen.REMOTE || isBackGestureLocked) {
+        if (!isBackGestureLocked) {
+            viewModel.navigateBack()
+        }
+    }
 
     DisposableEffect(forceLandscape) {
         val activity = context.findActivity()
@@ -327,7 +348,19 @@ fun HidRemoteApp(
                     onTapDrag = { viewModel.setTapDrag(it) },
                     onSwipe = { viewModel.onSwipe(it) },
                     isAirMouseActive = isAirMouseActive,
+                    isBackGestureLocked = isBackGestureLocked,
                     modifier = Modifier.fillMaxSize()
+                )
+                IconAction(
+                    if (isBackGestureLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                    if (isBackGestureLocked) "Unlock back gestures" else "Lock back gestures",
+                    { viewModel.toggleBackGestureLock() },
+                    active = isBackGestureLocked,
+                    size = if (compact) 38.dp else 44.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
+                        .testTag("toggle_back_lock_button")
                 )
                 if (viewModel.isAirMouseAvailable && connectionState is HidConnectionState.Connected) {
                     IconAction(
@@ -369,10 +402,25 @@ fun HidRemoteApp(
         }
     }
 
+    val density = LocalDensity.current
+    val backExclusionModifier = if (isBackGestureLocked) {
+        Modifier.systemGestureExclusion { coords ->
+            val maxBandPx = with(density) { 200.dp.toPx() }
+            computeBackExclusionRect(
+                coords.size.width.toFloat(),
+                coords.size.height.toFloat(),
+                maxBandPx
+            )
+        }
+    } else {
+        Modifier
+    }
+
     Box(
         Modifier
             .fillMaxSize()
             .background(colors.background)
+            .then(backExclusionModifier)
     ) {
         AnimatedContent(
             targetState = settings.onboardingDone,

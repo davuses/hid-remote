@@ -104,7 +104,8 @@ fun TouchpadView(
     onTapDrag: (active: Boolean) -> Unit,
     onSwipe: (SwipeDirection) -> Unit,
     modifier: Modifier = Modifier,
-    isAirMouseActive: Boolean = false
+    isAirMouseActive: Boolean = false,
+    isBackGestureLocked: Boolean = false
 ) {
     // Gesture code runs in a long-lived pointerInput coroutine, so it must read the latest values.
     val currentTapToClick by rememberUpdatedState(tapToClick)
@@ -509,6 +510,12 @@ fun TouchpadView(
                 visible = isAirMouseActive,
                 icon = Icons.Rounded.Sensors,
                 text = "AIR MOUSE",
+                color = accent
+            )
+            StatusPill(
+                visible = isBackGestureLocked,
+                icon = Icons.Rounded.Lock,
+                text = "BACK LOCK",
                 color = accent
             )
         }

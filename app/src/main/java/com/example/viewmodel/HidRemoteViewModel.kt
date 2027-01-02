@@ -128,6 +128,9 @@ class HidRemoteViewModel(application: Application) : AndroidViewModel(applicatio
     private val _isLandscapeMouseMode = MutableStateFlow(false)
     val isLandscapeMouseMode: StateFlow<Boolean> = _isLandscapeMouseMode.asStateFlow()
 
+    private val _isBackGestureLocked = MutableStateFlow(false)
+    val isBackGestureLocked: StateFlow<Boolean> = _isBackGestureLocked.asStateFlow()
+
     // Pointer pipeline (touch events arrive on the main thread; air mouse runs on sensorThread)
     private val accelerator = PointerAccelerator()
     private val verticalScroll = ScrollAccumulator()
@@ -404,6 +407,15 @@ class HidRemoteViewModel(application: Application) : AndroidViewModel(applicatio
     fun toggleLandscapeMouseMode() {
         _isLandscapeMouseMode.value = !_isLandscapeMouseMode.value
         haptic(Haptic.TICK)
+    }
+
+    fun toggleBackGestureLock() {
+        val locked = !_isBackGestureLocked.value
+        _isBackGestureLocked.value = locked
+        haptic(if (locked) Haptic.HEAVY else Haptic.TICK)
+        localMessages.tryEmit(
+            if (locked) "Back gestures locked" else "Back gestures unlocked"
+        )
     }
 
     // ------------------------------------------------------------------
