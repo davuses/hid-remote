@@ -1,5 +1,9 @@
 package com.example.wifi
 
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import com.example.bluetooth.HidConnectionState
 import com.example.hid.HidConstants
@@ -53,6 +57,9 @@ class WifiHidManager {
         private val mouse = AtomicInteger(0)
         private val keyboard = AtomicInteger(0)
         private val consumer = AtomicInteger(0)
+        private val hiResScroll = AtomicInteger(0)
+        private val unicodeText = AtomicInteger(0)
+        private val clipboard = AtomicInteger(0)
 
         fun next(reportId: Byte): Int {
             val counter = when (reportId) {
@@ -64,22 +71,41 @@ class WifiHidManager {
             return counter.getAndIncrement() and 0xFFFF
         }
 
+        fun nextHiResScroll(): Int = hiResScroll.getAndIncrement() and 0xFFFF
+
+        fun nextUnicodeText(): Int = unicodeText.getAndIncrement() and 0xFFFF
+
+        fun nextClipboard(): Int = clipboard.getAndIncrement() and 0xFFFF
+
         fun reset() {
             mouse.set(0)
             keyboard.set(0)
             consumer.set(0)
+            hiResScroll.set(0)
+            unicodeText.set(0)
+            clipboard.set(0)
         }
     }
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val scanExecutor = Executors.newSingleThreadExecutor()
     private val rxExecutor = Executors.newSingleThreadExecutor()
+    private val extThread = HandlerThread("wifi-ext-tx", Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }
+    private val extHandler = Handler(extThread.looper)
 
     @Volatile private var socket: DatagramSocket? = null
     @Volatile private var targetAddress: InetAddress? = null
     @Volatile private var targetPort: Int = WifiProtocol.DEFAULT_PORT
     @Volatile private var lastPongAtMs: Long = 0L
     @Volatile private var sessionToken: Int = 0
+    @Volatile private var remoteHiResScroll: Boolean = false
+    @Volatile private var remoteExtendedText: Boolean = false
+    private val hiResLock = Any()
+    private var pendingHiResWheel = 0
+    private var pendingHiResPan = 0
+    private var hiResFlushScheduled = false
+    @Volatile private var lastHiResSendAtMs = -WIFI_MOTION_INTERVAL_MS
+    private val hiResFlushRunnable = Runnable { flushHiResScroll() }
     private val sequences = SequenceCounters()
     private val pingId = AtomicInteger(1)
     private val scanning = AtomicBoolean(false)
@@ -108,6 +134,12 @@ class WifiHidManager {
         get() = _connectionState.value is HidConnectionState.Connected ||
             _connectionState.value is HidConnectionState.Connecting
 
+    val supportsHiResScroll: Boolean
+        get() = isConnected && remoteHiResScroll
+
+    val supportsExtendedText: Boolean
+        get() = isConnected && remoteExtendedText
+
     val sender = HidReportSender(object : HidReportSender.Transport {
         override val motionIntervalMs: Long = WIFI_MOTION_INTERVAL_MS
 
@@ -126,6 +158,95 @@ class WifiHidManager {
             }
         }
     })
+
+    fun sendHiResScroll(wheelDelta: Int, panDelta: Int) {
+        if (wheelDelta == 0 && panDelta == 0) return
+        if (!supportsHiResScroll) return
+        synchronized(hiResLock) {
+            pendingHiResWheel += wheelDelta
+            pendingHiResPan += panDelta
+            if (hiResFlushScheduled) return
+            hiResFlushScheduled = true
+        }
+        val wait = WIFI_MOTION_INTERVAL_MS - (SystemClock.uptimeMillis() - lastHiResSendAtMs)
+        if (wait > 0) extHandler.postDelayed(hiResFlushRunnable, wait) else extHandler.post(hiResFlushRunnable)
+    }
+
+    private fun flushHiResScroll() {
+        val wheel: Int
+        val pan: Int
+        synchronized(hiResLock) {
+            wheel = pendingHiResWheel
+            pan = pendingHiResPan
+            pendingHiResWheel = 0
+            pendingHiResPan = 0
+            hiResFlushScheduled = false
+        }
+        if (wheel == 0 && pan == 0) return
+        val s = socket ?: return
+        val addr = targetAddress ?: return
+        try {
+            val frame = WifiProtocol.encodeHiResScroll(sequences.nextHiResScroll(), wheel, pan)
+            s.send(DatagramPacket(frame, frame.size, addr, targetPort))
+            lastHiResSendAtMs = SystemClock.uptimeMillis()
+        } catch (e: Exception) {
+            Log.v(TAG, "UDP hi-res scroll send failed: ${e.message}")
+        }
+    }
+
+    fun sendUnicodeText(text: String, onComplete: (() -> Unit)? = null) {
+        if (!supportsExtendedText || text.isEmpty()) {
+            onComplete?.invoke()
+            return
+        }
+        val chunks = WifiProtocol.chunkUtf8Text(text, WifiProtocol.MAX_UNICODE_CHUNK_BYTES)
+        extHandler.post {
+            try {
+                for (i in chunks.indices) {
+                    val s = socket ?: break
+                    val addr = targetAddress ?: break
+                    val frame = WifiProtocol.encodeUnicodeText(sequences.nextUnicodeText(), chunks[i])
+                    s.send(DatagramPacket(frame, frame.size, addr, targetPort))
+                    if (i + 1 < chunks.size) {
+                        Thread.sleep(10L)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.v(TAG, "UDP unicode send failed: ${e.message}")
+            } finally {
+                onComplete?.invoke()
+            }
+        }
+    }
+
+    fun sendClipboard(text: String, autoPaste: Boolean = true): Boolean {
+        if (!supportsExtendedText) return false
+        val utf8Size = text.toByteArray(Charsets.UTF_8).size
+        if (utf8Size > WifiProtocol.MAX_CLIPBOARD_BYTES) {
+            sendUnicodeText(text)
+            return true
+        }
+        extHandler.post {
+            val s = socket ?: return@post
+            val addr = targetAddress ?: return@post
+            try {
+                val frame = WifiProtocol.encodeClipboard(sequences.nextClipboard(), text, autoPaste)
+                s.send(DatagramPacket(frame, frame.size, addr, targetPort))
+            } catch (e: Exception) {
+                Log.v(TAG, "UDP clipboard send failed: ${e.message}")
+            }
+        }
+        return true
+    }
+
+    private fun clearPendingHiResScroll() {
+        synchronized(hiResLock) {
+            pendingHiResWheel = 0
+            pendingHiResPan = 0
+            hiResFlushScheduled = false
+        }
+        extHandler.removeCallbacks(hiResFlushRunnable)
+    }
 
     fun scanHosts(onComplete: ((List<WifiHostModel>) -> Unit)? = null) {
         if (cleaningUp.get()) return
@@ -376,6 +497,8 @@ class WifiHidManager {
                     targetAddress = connectedAddr
                     this.targetPort = targetPort
                     sequences.reset()
+                    remoteHiResScroll = matchedPong.supportsHiResScroll
+                    remoteExtendedText = matchedPong.supportsExtendedText
                     lastPongAtMs = System.currentTimeMillis()
                 }
                 _capsLockOn.value = matchedPong.capsLockOn
@@ -413,6 +536,8 @@ class WifiHidManager {
                     activeSocket.receive(packet)
                     val pong = WifiProtocol.decodePong(buf, packet.length) ?: continue
                     lastPongAtMs = System.currentTimeMillis()
+                    remoteHiResScroll = pong.supportsHiResScroll
+                    remoteExtendedText = pong.supportsExtendedText
                     _capsLockOn.value = pong.capsLockOn
                 } catch (_: SocketTimeoutException) {
                 } catch (_: Exception) {
@@ -478,6 +603,9 @@ class WifiHidManager {
         val port = targetPort
         socket = null
         targetAddress = null
+        remoteHiResScroll = false
+        remoteExtendedText = false
+        clearPendingHiResScroll()
         if (sendBye && s != null && addr != null && !s.isClosed) {
             val bye = WifiProtocol.encodeBye()
             ioExecutor.execute {
@@ -526,6 +654,8 @@ class WifiHidManager {
         if (!cleaningUp.compareAndSet(false, true)) return
         disconnect()
         sender.shutdown()
+        extHandler.removeCallbacksAndMessages(null)
+        extThread.quitSafely()
         ioExecutor.shutdownNow()
         scanExecutor.shutdownNow()
         rxExecutor.shutdownNow()

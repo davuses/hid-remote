@@ -130,6 +130,8 @@ class HidRemoteViewModel(application: Application) : AndroidViewModel(applicatio
     private val accelerator = PointerAccelerator()
     private val verticalScroll = ScrollAccumulator()
     private val horizontalScroll = ScrollAccumulator()
+    private val hiResVerticalScroll = ScrollAccumulator(dpPerTick = SCROLL_DP_PER_TICK / HIRES_WHEEL_UNITS_PER_TICK)
+    private val hiResHorizontalScroll = ScrollAccumulator(dpPerTick = SCROLL_DP_PER_TICK / HIRES_WHEEL_UNITS_PER_TICK)
     private val gyroPointer = GyroPointer()
     private var gravX = 0f
     private var gravY = 0f
@@ -203,6 +205,8 @@ class HidRemoteViewModel(application: Application) : AndroidViewModel(applicatio
                 val dpPerTick = SCROLL_DP_PER_TICK / s.scrollSensitivity.coerceAtLeast(0.1f)
                 verticalScroll.dpPerTick = dpPerTick
                 horizontalScroll.dpPerTick = dpPerTick
+                hiResVerticalScroll.dpPerTick = dpPerTick / HIRES_WHEEL_UNITS_PER_TICK
+                hiResHorizontalScroll.dpPerTick = dpPerTick / HIRES_WHEEL_UNITS_PER_TICK
                 if (!s.volumeButtonsNavigate) volumeNavigator.releaseAll()
             }
         }
@@ -261,6 +265,8 @@ class HidRemoteViewModel(application: Application) : AndroidViewModel(applicatio
         accelerator.reset()
         verticalScroll.reset()
         horizontalScroll.reset()
+        hiResVerticalScroll.reset()
+        hiResHorizontalScroll.reset()
         notifyAirMouseClickImpulse()
     }
 
@@ -272,6 +278,12 @@ class HidRemoteViewModel(application: Application) : AndroidViewModel(applicatio
     /** Two-finger scroll deltas in dp, in finger-motion direction. */
     fun onScroll(dxDp: Float, dyDp: Float) {
         val natural = if (settings.value.naturalScroll) 1f else -1f
+        if (wifiManager.supportsHiResScroll) {
+            val wheel = hiResVerticalScroll.add(dyDp * natural)
+            val pan = hiResHorizontalScroll.add(-dxDp * natural)
+            wifiManager.sendHiResScroll(wheel, pan)
+            return
+        }
         // Natural: content follows the finger. HID wheel+ scrolls up, AC Pan+ scrolls right.
         val wheel = verticalScroll.add(dyDp * natural)
         val pan = horizontalScroll.add(-dxDp * natural)
@@ -280,6 +292,10 @@ class HidRemoteViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** The bar's scroll wheel behaves like a physical wheel: roll down to scroll down. */
     fun onWheelScroll(dyDp: Float) {
+        if (wifiManager.supportsHiResScroll) {
+            wifiManager.sendHiResScroll(hiResVerticalScroll.add(-dyDp), 0)
+            return
+        }
         activeSender.scroll(verticalScroll.add(-dyDp), 0)
     }
 
@@ -483,6 +499,16 @@ class HidRemoteViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun sendText(text: String, onComplete: (() -> Unit)? = null) {
+        if (wifiManager.supportsExtendedText) {
+            if (text.isEmpty()) {
+                onComplete?.invoke()
+                return
+            }
+            wifiManager.sendUnicodeText(text) {
+                onComplete?.let { done -> viewModelScope.launch { done() } }
+            }
+            return
+        }
         val events = text.mapNotNull { CharToHidMapper.mapChar(it) }
         if (events.isEmpty()) {
             onComplete?.invoke()
@@ -499,7 +525,7 @@ class HidRemoteViewModel(application: Application) : AndroidViewModel(applicatio
         if (keystrokes.isNotEmpty()) sendText(keystrokes)
     }
 
-    /** Types the phone's clipboard text on the host. */
+    /** Types the phone's clipboard text on the host (instant paste over Wi-Fi when supported). */
     fun typeClipboard(text: String?) {
         if (text.isNullOrEmpty()) {
             localMessages.tryEmit("The phone's clipboard is empty")
@@ -507,6 +533,17 @@ class HidRemoteViewModel(application: Application) : AndroidViewModel(applicatio
         }
         if (connectionState.value !is HidConnectionState.Connected) {
             localMessages.tryEmit("Connect to a host first")
+            return
+        }
+        if (wifiManager.supportsExtendedText) {
+            val utf8Size = text.toByteArray(Charsets.UTF_8).size
+            if (utf8Size <= WifiProtocol.MAX_CLIPBOARD_BYTES) {
+                wifiManager.sendClipboard(text, autoPaste = true)
+                localMessages.tryEmit("Pasted clipboard (${text.length} chars)")
+            } else {
+                wifiManager.sendUnicodeText(text)
+                localMessages.tryEmit("Typing ${text.length} characters")
+            }
             return
         }
         val typable = text.count { CharToHidMapper.mapChar(it) != null }
@@ -783,6 +820,9 @@ class HidRemoteViewModel(application: Application) : AndroidViewModel(applicatio
     companion object {
         /** Finger travel (dp) per wheel notch at scroll sensitivity 1.0. */
         const val SCROLL_DP_PER_TICK = 14f
+
+        /** Raw Windows WHEEL_DELTA units per standard wheel notch. */
+        const val HIRES_WHEEL_UNITS_PER_TICK = 120f
 
         /** How long the host stays connected after the app leaves the screen. */
         const val BACKGROUND_GRACE_MS = 60_000L

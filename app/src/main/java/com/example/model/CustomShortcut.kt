@@ -10,7 +10,8 @@ data class CustomShortcut(
     val id: String,
     val label: String,
     val modifiers: Int,
-    val keyCode: Byte
+    val keyCode: Byte,
+    val pinned: Boolean = false
 ) {
     val isValid: Boolean
         get() = (modifiers and 0xFF) != 0 || keyCode != HidKeyCodes.NONE
@@ -30,6 +31,7 @@ data class CustomShortcut(
                 obj.put("label", shortcut.label)
                 obj.put("modifiers", shortcut.modifiers and 0xFF)
                 obj.put("keyCode", shortcut.keyCode.toInt() and 0xFF)
+                obj.put("pinned", shortcut.pinned)
                 array.put(obj)
             }
             return array.toString()
@@ -46,7 +48,8 @@ data class CustomShortcut(
                     val label = obj.optString("label")
                     val modifiers = obj.optInt("modifiers", 0) and 0xFF
                     val keyCode = (obj.optInt("keyCode", 0) and 0xFF).toByte()
-                    val shortcut = CustomShortcut(id, label, modifiers, keyCode)
+                    val pinned = obj.optBoolean("pinned", false)
+                    val shortcut = CustomShortcut(id, label, modifiers, keyCode, pinned)
                     if (shortcut.isValid) result += shortcut
                 }
                 result

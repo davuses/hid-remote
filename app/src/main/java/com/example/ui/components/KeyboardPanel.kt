@@ -65,6 +65,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Screenshot
@@ -451,6 +452,62 @@ private val TILE_ACTIONS = listOf(
     ShortcutAction.TASK_MANAGER, ShortcutAction.CLOSE_WINDOW, ShortcutAction.LOCK_SCREEN
 )
 
+/** Compact horizontal strip of pinned custom shortcuts for 1-tap access on the remote screen. */
+@Composable
+fun PinnedShortcutsBar(
+    shortcuts: List<CustomShortcut>,
+    hostOs: HostOs,
+    onTrigger: (CustomShortcut) -> Unit,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    if (shortcuts.isEmpty()) return
+    val colors = AppTheme.colors
+    val height = if (compact) 32.dp else 36.dp
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .testTag("pinned_shortcuts_bar"),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        shortcuts.forEach { shortcut ->
+            val combo = shortcut.describe(hostOs)
+            Row(
+                modifier = Modifier
+                    .height(height)
+                    .clip(RoundedCornerShape(50))
+                    .background(colors.surfaceHigh)
+                    .border(1.dp, colors.accent.copy(alpha = 0.4f), RoundedCornerShape(50))
+                    .bounceClick { onTrigger(shortcut) }
+                    .padding(horizontal = if (compact) 10.dp else 12.dp)
+                    .testTag("pinned_shortcut_${shortcut.id}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(Icons.Rounded.Bolt, contentDescription = null, tint = colors.accent, modifier = Modifier.size(14.dp))
+                Text(
+                    shortcut.label,
+                    color = colors.text,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (combo != shortcut.label) {
+                    Text(
+                        combo,
+                        color = colors.textMuted,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ShortcutsTab(
@@ -536,6 +593,7 @@ private fun ShortcutsTab(
                                     .weight(1f)
                                     .testTag("custom_shortcut_${shortcut.id}"),
                                 accentBorder = true,
+                                pinned = shortcut.pinned,
                                 onLongClick = {
                                     editingShortcut = shortcut
                                     showEditor = true
@@ -604,6 +662,7 @@ private fun ShortcutTile(
     icon: ImageVector,
     modifier: Modifier,
     accentBorder: Boolean = false,
+    pinned: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
@@ -627,7 +686,12 @@ private fun ShortcutTile(
             .padding(horizontal = 6.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(icon, contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Icon(icon, contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
+            if (pinned) {
+                Icon(Icons.Rounded.PushPin, contentDescription = "Pinned", tint = colors.accent, modifier = Modifier.size(11.dp))
+            }
+        }
         Spacer(Modifier.height(4.dp))
         Text(label, color = colors.text, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(combo, color = colors.textMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
@@ -646,6 +710,7 @@ private fun CustomShortcutEditorDialog(
     var label by remember(initial?.id) { mutableStateOf(initial?.label.orEmpty()) }
     var modifiers by remember(initial?.id) { mutableIntStateOf(initial?.modifiers ?: 0) }
     var keyCode by remember(initial?.id) { mutableStateOf(initial?.keyCode ?: HidKeyCodes.NONE) }
+    var pinned by remember(initial?.id) { mutableStateOf(initial?.pinned ?: true) }
     var selectedCategory by remember(initial?.id) {
         mutableStateOf(
             if (initial != null && initial.keyCode != HidKeyCodes.NONE) {
@@ -763,6 +828,34 @@ private fun CustomShortcutEditorDialog(
                         cursorColor = colors.accent
                     )
                 )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Pin to touchpad", color = colors.text, style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Show above mouse buttons for 1-tap access",
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Switch(
+                        checked = pinned,
+                        onCheckedChange = { pinned = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.onAccent,
+                            checkedTrackColor = colors.accent,
+                            uncheckedThumbColor = colors.textMuted,
+                            uncheckedTrackColor = colors.surfaceHigh,
+                            uncheckedBorderColor = colors.outlineStrong
+                        ),
+                        modifier = Modifier.testTag("pin_shortcut_switch")
+                    )
+                }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Modifiers", color = colors.textMuted, style = MaterialTheme.typography.labelSmall)
@@ -893,7 +986,8 @@ private fun CustomShortcutEditorDialog(
                                     id = initial?.id ?: CustomShortcut.newId(),
                                     label = label,
                                     modifiers = modifiers and 0xFF,
-                                    keyCode = keyCode
+                                    keyCode = keyCode,
+                                    pinned = pinned
                                 )
                             )
                         },

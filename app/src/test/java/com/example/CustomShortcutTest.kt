@@ -14,6 +14,7 @@ import com.example.model.CustomShortcut
 import com.example.model.HostOs
 import com.example.model.SettingsRepository
 import com.example.model.describeKeyCombo
+import com.example.ui.components.PinnedShortcutsBar
 import com.example.ui.components.RemoteKeyboardSheet
 import com.example.ui.theme.MyApplicationTheme
 import com.example.viewmodel.ModifierState
@@ -120,6 +121,74 @@ class CustomShortcutTest {
         assertEquals("Voice", saved!!.label)
         assertEquals(HidKeyCodes.MOD_LEFT_GUI.toInt(), saved!!.modifiers)
         assertEquals(HidKeyCodes.KEY_H, saved!!.keyCode)
+        assertTrue("New shortcuts default to pinned", saved!!.pinned)
+    }
+
+    @Test
+    fun `pinned flag round trips and defaults false for legacy json`() {
+        val pinnedShortcut = CustomShortcut("p-1", "Voice", HidKeyCodes.MOD_LEFT_GUI.toInt(), HidKeyCodes.KEY_H, pinned = true)
+        val encoded = CustomShortcut.encodeList(listOf(pinnedShortcut))
+        assertEquals(listOf(pinnedShortcut), CustomShortcut.decodeList(encoded))
+
+        val legacyDecoded = CustomShortcut.decodeList(
+            """[{"id":"old-1","label":"Voice","modifiers":8,"keyCode":11}]"""
+        )
+        assertEquals(1, legacyDecoded.size)
+        assertEquals(false, legacyDecoded[0].pinned)
+    }
+
+    @Test
+    fun `unpinning toggle in editor saves shortcut with pinned false`() {
+        var saved: CustomShortcut? = null
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                RemoteKeyboardSheet(
+                    modifierState = ModifierState(),
+                    capsLockOn = false,
+                    hostOs = HostOs.WINDOWS,
+                    onToggleModifier = {},
+                    onLockModifier = {},
+                    onClearModifiers = {},
+                    onSendKey = { _, _ -> },
+                    onSendConsumerKey = {},
+                    onShortcut = {},
+                    onSendText = { _, _ -> },
+                    onStreamText = { _, _ -> },
+                    onTypeClipboard = {},
+                    onExpand = {},
+                    onClose = {},
+                    onSaveCustomShortcut = { saved = it }
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("Shortcuts").performClick()
+        composeTestRule.onNodeWithTag("add_custom_shortcut_button").performClick()
+        composeTestRule.onNodeWithTag("pin_shortcut_switch").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("mod_gui").performScrollTo().performClick()
+        composeTestRule.onNodeWithText("H").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("save_custom_shortcut_button").performScrollTo().assertIsEnabled().performClick()
+
+        assertTrue("Expected shortcut to be saved", saved != null)
+        assertEquals(false, saved!!.pinned)
+    }
+
+    @Test
+    fun `PinnedShortcutsBar triggers shortcut on one tap`() {
+        val shortcut = CustomShortcut("pin-1", "Voice", HidKeyCodes.MOD_LEFT_GUI.toInt(), HidKeyCodes.KEY_H, pinned = true)
+        var triggered: CustomShortcut? = null
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                PinnedShortcutsBar(
+                    shortcuts = listOf(shortcut),
+                    hostOs = HostOs.WINDOWS,
+                    onTrigger = { triggered = it }
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("pinned_shortcut_pin-1").performClick()
+        assertEquals(shortcut, triggered)
     }
 
     @Test

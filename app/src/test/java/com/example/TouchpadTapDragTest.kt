@@ -165,4 +165,82 @@ class TouchpadTapDragTest {
         assertEquals("Full 30 dp move distance must be preserved", 30.0, totalDx, 0.5)
         assertTrue("No tap events expected on drag move, got $events", events.none { it is PadEvent.Tap })
     }
+
+    @Test
+    fun `drag lock grace allows lifting and continuing drag without releasing button`() {
+        val events = mutableListOf<PadEvent>()
+        val pxPerDp = mountTouchpad(events)
+        val pad = composeTestRule.onNodeWithTag("touchpad_surface")
+        val start = Offset(80f * pxPerDp, 100f * pxPerDp)
+        val stepPx = 2f * pxPerDp
+
+        composeTestRule.mainClock.autoAdvance = false
+        pad.performTouchInput {
+            // Tap 1
+            down(start)
+            advanceEventTime(30L)
+            up()
+            advanceEventTime(80L)
+            // Tap 2 + drag 16 dp
+            down(start)
+            repeat(8) { i ->
+                advanceEventTime(16L)
+                moveTo(start + Offset(stepPx * (i + 1), 0f))
+            }
+            advanceEventTime(16L)
+            up()
+        }
+        // Lift briefly within the 350 ms drag-lock grace window
+        composeTestRule.mainClock.advanceTimeBy(150L)
+        pad.performTouchInput {
+            down(start)
+            repeat(8) { i ->
+                advanceEventTime(16L)
+                moveTo(start + Offset(stepPx * (i + 1), 0f))
+            }
+            advanceEventTime(16L)
+            up()
+        }
+        composeTestRule.mainClock.advanceTimeBy(450L)
+
+        assertEquals(1, events.count { it == PadEvent.TapDrag(true) })
+        assertEquals(1, events.count { it == PadEvent.TapDrag(false) })
+        val totalDx = events.filterIsInstance<PadEvent.Move>().sumOf { it.dxDp.toDouble() }
+        assertEquals("Full 32 dp continued drag distance must be preserved", 32.0, totalDx, 0.5)
+    }
+
+    @Test
+    fun `tapping during drag lock grace releases drag immediately`() {
+        val events = mutableListOf<PadEvent>()
+        val pxPerDp = mountTouchpad(events)
+        val pad = composeTestRule.onNodeWithTag("touchpad_surface")
+        val start = Offset(80f * pxPerDp, 100f * pxPerDp)
+        val stepPx = 2f * pxPerDp
+
+        composeTestRule.mainClock.autoAdvance = false
+        pad.performTouchInput {
+            down(start)
+            advanceEventTime(30L)
+            up()
+            advanceEventTime(80L)
+            down(start)
+            repeat(8) { i ->
+                advanceEventTime(16L)
+                moveTo(start + Offset(stepPx * (i + 1), 0f))
+            }
+            advanceEventTime(16L)
+            up()
+        }
+        composeTestRule.mainClock.advanceTimeBy(100L)
+        assertEquals("Drag should still be held during grace window", 0, events.count { it == PadEvent.TapDrag(false) })
+
+        // Quick tap without moving drops the drag immediately
+        pad.performTouchInput {
+            down(start)
+            advanceEventTime(30L)
+            up()
+        }
+        composeTestRule.mainClock.advanceTimeBy(20L)
+        assertEquals("Tap during grace must release drag immediately", 1, events.count { it == PadEvent.TapDrag(false) })
+    }
 }

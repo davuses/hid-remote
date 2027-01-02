@@ -36,6 +36,7 @@ namespace HidRemoteReceiver
 
         public const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
         public const uint KEYEVENTF_KEYUP = 0x0002;
+        public const uint KEYEVENTF_UNICODE = 0x0004;
         public const uint KEYEVENTF_SCANCODE = 0x0008;
 
         public const int VK_CAPITAL = 0x14;
@@ -124,8 +125,14 @@ namespace HidRemoteReceiver
         public const byte TYPE_PING = 0x04;
         public const byte TYPE_PONG = 0x05;
         public const byte TYPE_BYE = 0x06;
+        public const byte TYPE_HIRES_SCROLL = 0x07;
+        public const byte TYPE_UNICODE_TEXT = 0x08;
+        public const byte TYPE_CLIPBOARD = 0x09;
 
         public const byte FLAG_CAPS_LOCK = 0x01;
+        public const byte FLAG_HIRES_SCROLL = 0x02;
+        public const byte FLAG_EXTENDED_TEXT = 0x04;
+        public const byte FLAG_CLIPBOARD_PASTE = 0x01;
         public const int HEADER_SIZE = 4;
         public const int DEFAULT_PORT = 53535;
 
@@ -196,7 +203,62 @@ namespace HidRemoteReceiver
             buf[3] = TYPE_PONG;
             buf[4] = (byte)(pingId & 0xFF);
             buf[5] = (byte)((pingId >> 8) & 0xFF);
-            buf[6] = capsLockOn ? FLAG_CAPS_LOCK : (byte)0;
+            buf[6] = (byte)((capsLockOn ? FLAG_CAPS_LOCK : 0) | FLAG_HIRES_SCROLL | FLAG_EXTENDED_TEXT);
+            return buf;
+        }
+
+        public static byte[] EncodeHiResScroll(int seq, short wheelDelta, short panDelta)
+        {
+            byte[] buf = new byte[HEADER_SIZE + 6];
+            buf[0] = MAGIC_0;
+            buf[1] = MAGIC_1;
+            buf[2] = VERSION;
+            buf[3] = TYPE_HIRES_SCROLL;
+            buf[4] = (byte)(seq & 0xFF);
+            buf[5] = (byte)((seq >> 8) & 0xFF);
+            buf[6] = (byte)(wheelDelta & 0xFF);
+            buf[7] = (byte)((wheelDelta >> 8) & 0xFF);
+            buf[8] = (byte)(panDelta & 0xFF);
+            buf[9] = (byte)((panDelta >> 8) & 0xFF);
+            return buf;
+        }
+
+        public static byte[] EncodeUnicodeText(int seq, string text)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(text ?? string.Empty);
+            byte[] buf = new byte[HEADER_SIZE + 4 + bytes.Length];
+            buf[0] = MAGIC_0;
+            buf[1] = MAGIC_1;
+            buf[2] = VERSION;
+            buf[3] = TYPE_UNICODE_TEXT;
+            buf[4] = (byte)(seq & 0xFF);
+            buf[5] = (byte)((seq >> 8) & 0xFF);
+            buf[6] = (byte)(bytes.Length & 0xFF);
+            buf[7] = (byte)((bytes.Length >> 8) & 0xFF);
+            if (bytes.Length > 0)
+            {
+                Buffer.BlockCopy(bytes, 0, buf, 8, bytes.Length);
+            }
+            return buf;
+        }
+
+        public static byte[] EncodeClipboard(int seq, string text, bool autoPaste)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(text ?? string.Empty);
+            byte[] buf = new byte[HEADER_SIZE + 5 + bytes.Length];
+            buf[0] = MAGIC_0;
+            buf[1] = MAGIC_1;
+            buf[2] = VERSION;
+            buf[3] = TYPE_CLIPBOARD;
+            buf[4] = (byte)(seq & 0xFF);
+            buf[5] = (byte)((seq >> 8) & 0xFF);
+            buf[6] = autoPaste ? FLAG_CLIPBOARD_PASTE : (byte)0;
+            buf[7] = (byte)(bytes.Length & 0xFF);
+            buf[8] = (byte)((bytes.Length >> 8) & 0xFF);
+            if (bytes.Length > 0)
+            {
+                Buffer.BlockCopy(bytes, 0, buf, 9, bytes.Length);
+            }
             return buf;
         }
 
@@ -268,11 +330,22 @@ namespace HidRemoteReceiver
         private int _lastKeySeq;
         private bool _hasConsumerSeq;
         private int _lastConsumerSeq;
+        private bool _hasHiResScrollSeq;
+        private int _lastHiResScrollSeq;
+        private bool _hasUnicodeSeq;
+        private int _lastUnicodeSeq;
+        private bool _hasClipboardSeq;
+        private int _lastClipboardSeq;
 
         private int _buttons;
         private int _modifiers;
         private readonly HashSet<byte> _heldKeys = new HashSet<byte>();
         private int _heldConsumer;
+        private int _lastHiResWheel;
+        private int _lastHiResPan;
+        private string _lastUnicodeText;
+        private string _lastClipboardText;
+        private bool _lastClipboardAutoPaste;
 
         private static readonly Dictionary<byte, ScanEntry> HidToScan = BuildScanMap();
         private static readonly ScanEntry[] ModifierScans = new ScanEntry[]
@@ -291,6 +364,11 @@ namespace HidRemoteReceiver
         public int LastModifiers { get { lock (_lock) { return _modifiers; } } }
         public int HeldKeyCount { get { lock (_lock) { return _heldKeys.Count; } } }
         public int LastConsumer { get { lock (_lock) { return _heldConsumer; } } }
+        public int LastHiResWheel { get { lock (_lock) { return _lastHiResWheel; } } }
+        public int LastHiResPan { get { lock (_lock) { return _lastHiResPan; } } }
+        public string LastUnicodeText { get { lock (_lock) { return _lastUnicodeText; } } }
+        public string LastClipboardText { get { lock (_lock) { return _lastClipboardText; } } }
+        public bool LastClipboardAutoPaste { get { lock (_lock) { return _lastClipboardAutoPaste; } } }
 
         public InputState(bool inject)
         {
@@ -315,6 +393,135 @@ namespace HidRemoteReceiver
                 _hasMouseSeq = false;
                 _hasKeySeq = false;
                 _hasConsumerSeq = false;
+                _hasHiResScrollSeq = false;
+                _hasUnicodeSeq = false;
+                _hasClipboardSeq = false;
+            }
+        }
+
+        public void ProcessHiResScroll(int seq, int wheelDelta, int panDelta)
+        {
+            lock (_lock)
+            {
+                if (!Protocol.IsSeqNewer(seq, _hasHiResScrollSeq, _lastHiResScrollSeq))
+                {
+                    return;
+                }
+                _hasHiResScrollSeq = true;
+                _lastHiResScrollSeq = seq;
+                if (wheelDelta < -3600) wheelDelta = -3600;
+                if (wheelDelta > 3600) wheelDelta = 3600;
+                if (panDelta < -3600) panDelta = -3600;
+                if (panDelta > 3600) panDelta = 3600;
+                _lastHiResWheel = wheelDelta;
+                _lastHiResPan = panDelta;
+
+                List<Native.INPUT> inputs = new List<Native.INPUT>(2);
+                if (wheelDelta != 0)
+                {
+                    inputs.Add(MakeMouse(0, 0, unchecked((uint)wheelDelta), Native.MOUSEEVENTF_WHEEL));
+                }
+                if (panDelta != 0)
+                {
+                    inputs.Add(MakeMouse(0, 0, unchecked((uint)panDelta), Native.MOUSEEVENTF_HWHEEL));
+                }
+                SendBatch(inputs);
+            }
+        }
+
+        public void ProcessUnicodeText(int seq, string text)
+        {
+            lock (_lock)
+            {
+                if (!Protocol.IsSeqNewer(seq, _hasUnicodeSeq, _lastUnicodeSeq))
+                {
+                    return;
+                }
+                _hasUnicodeSeq = true;
+                _lastUnicodeSeq = seq;
+                _lastUnicodeText = text ?? string.Empty;
+                if (string.IsNullOrEmpty(text))
+                {
+                    return;
+                }
+
+                List<Native.INPUT> inputs = new List<Native.INPUT>(64);
+                for (int i = 0; i < text.Length; i++)
+                {
+                    char c = text[i];
+                    if (c == '\r')
+                    {
+                        continue;
+                    }
+                    if (c == '\n')
+                    {
+                        AddScanEvent(inputs, new ScanEntry(0x1C, false), true);
+                        AddScanEvent(inputs, new ScanEntry(0x1C, false), false);
+                    }
+                    else if (c == '\b')
+                    {
+                        AddScanEvent(inputs, new ScanEntry(0x0E, false), true);
+                        AddScanEvent(inputs, new ScanEntry(0x0E, false), false);
+                    }
+                    else if (c == '\t')
+                    {
+                        AddScanEvent(inputs, new ScanEntry(0x0F, false), true);
+                        AddScanEvent(inputs, new ScanEntry(0x0F, false), false);
+                    }
+                    else if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+                    {
+                        char low = text[i + 1];
+                        inputs.Add(MakeUnicode(c, true));
+                        inputs.Add(MakeUnicode(low, true));
+                        inputs.Add(MakeUnicode(c, false));
+                        inputs.Add(MakeUnicode(low, false));
+                        i++;
+                    }
+                    else
+                    {
+                        inputs.Add(MakeUnicode(c, true));
+                        inputs.Add(MakeUnicode(c, false));
+                    }
+
+                    if (inputs.Count >= 60)
+                    {
+                        SendBatch(inputs);
+                        inputs.Clear();
+                    }
+                }
+                if (inputs.Count > 0)
+                {
+                    SendBatch(inputs);
+                }
+            }
+        }
+
+        public bool AcceptClipboardSeq(int seq, string text, bool autoPaste)
+        {
+            lock (_lock)
+            {
+                if (!Protocol.IsSeqNewer(seq, _hasClipboardSeq, _lastClipboardSeq))
+                {
+                    return false;
+                }
+                _hasClipboardSeq = true;
+                _lastClipboardSeq = seq;
+                _lastClipboardText = text ?? string.Empty;
+                _lastClipboardAutoPaste = autoPaste;
+                return true;
+            }
+        }
+
+        public void SendCtrlV()
+        {
+            lock (_lock)
+            {
+                List<Native.INPUT> inputs = new List<Native.INPUT>(4);
+                AddScanEvent(inputs, new ScanEntry(0x1D, false), true);  // Left Ctrl down
+                AddScanEvent(inputs, new ScanEntry(0x2F, false), true);  // V down
+                AddScanEvent(inputs, new ScanEntry(0x2F, false), false); // V up
+                AddScanEvent(inputs, new ScanEntry(0x1D, false), false); // Left Ctrl up
+                SendBatch(inputs);
             }
         }
 
@@ -524,6 +731,9 @@ namespace HidRemoteReceiver
                 _hasMouseSeq = false;
                 _hasKeySeq = false;
                 _hasConsumerSeq = false;
+                _hasHiResScrollSeq = false;
+                _hasUnicodeSeq = false;
+                _hasClipboardSeq = false;
                 SendBatch(inputs);
             }
         }
@@ -594,6 +804,18 @@ namespace HidRemoteReceiver
             input.U.ki.wVk = vk;
             input.U.ki.wScan = 0;
             input.U.ki.dwFlags = down ? 0u : Native.KEYEVENTF_KEYUP;
+            input.U.ki.time = 0;
+            input.U.ki.dwExtraInfo = IntPtr.Zero;
+            return input;
+        }
+
+        private static Native.INPUT MakeUnicode(char c, bool down)
+        {
+            Native.INPUT input = new Native.INPUT();
+            input.type = Native.INPUT_KEYBOARD;
+            input.U.ki.wVk = 0;
+            input.U.ki.wScan = (ushort)c;
+            input.U.ki.dwFlags = down ? Native.KEYEVENTF_UNICODE : (Native.KEYEVENTF_UNICODE | Native.KEYEVENTF_KEYUP);
             input.U.ki.time = 0;
             input.U.ki.dwExtraInfo = IntPtr.Zero;
             return input;
@@ -707,6 +929,7 @@ namespace HidRemoteReceiver
         private readonly int _requestedPort;
         private readonly InputState _input;
         private readonly Action<string> _onClientChanged;
+        private readonly Action<string, bool> _onClipboard;
         private UdpClient _udp;
         private Thread _thread;
         private volatile bool _running;
@@ -720,10 +943,16 @@ namespace HidRemoteReceiver
         public InputState Input { get { return _input; } }
 
         public UdpServer(int port, bool injectInput, Action<string> onClientChanged)
+            : this(port, injectInput, onClientChanged, null)
+        {
+        }
+
+        public UdpServer(int port, bool injectInput, Action<string> onClientChanged, Action<string, bool> onClipboard)
         {
             _requestedPort = port;
             _input = new InputState(injectInput);
             _onClientChanged = onClientChanged;
+            _onClipboard = onClipboard;
         }
 
         public void Start()
@@ -820,6 +1049,52 @@ namespace HidRemoteReceiver
                     int seq = (data[4] & 0xFF) | ((data[5] & 0xFF) << 8);
                     byte reportId = data[6];
                     _input.ProcessReport(seq, reportId, data, 7, data.Length - 7);
+                    continue;
+                }
+
+                if (type == Protocol.TYPE_HIRES_SCROLL)
+                {
+                    if (data.Length < 10) continue;
+                    TrackClient(remote);
+                    int seq = (data[4] & 0xFF) | ((data[5] & 0xFF) << 8);
+                    int wheelDelta = (short)((data[6] & 0xFF) | ((data[7] & 0xFF) << 8));
+                    int panDelta = (short)((data[8] & 0xFF) | ((data[9] & 0xFF) << 8));
+                    _input.ProcessHiResScroll(seq, wheelDelta, panDelta);
+                    continue;
+                }
+
+                if (type == Protocol.TYPE_UNICODE_TEXT)
+                {
+                    if (data.Length < 8) continue;
+                    TrackClient(remote);
+                    int seq = (data[4] & 0xFF) | ((data[5] & 0xFF) << 8);
+                    int byteLen = (data[6] & 0xFF) | ((data[7] & 0xFF) << 8);
+                    if (data.Length < 8 + byteLen) continue;
+                    string text = Encoding.UTF8.GetString(data, 8, byteLen);
+                    _input.ProcessUnicodeText(seq, text);
+                    continue;
+                }
+
+                if (type == Protocol.TYPE_CLIPBOARD)
+                {
+                    if (data.Length < 9) continue;
+                    TrackClient(remote);
+                    int seq = (data[4] & 0xFF) | ((data[5] & 0xFF) << 8);
+                    bool autoPaste = (data[6] & Protocol.FLAG_CLIPBOARD_PASTE) != 0;
+                    int byteLen = (data[7] & 0xFF) | ((data[8] & 0xFF) << 8);
+                    if (data.Length < 9 + byteLen) continue;
+                    string text = Encoding.UTF8.GetString(data, 9, byteLen);
+                    if (_input.AcceptClipboardSeq(seq, text, autoPaste) && _onClipboard != null)
+                    {
+                        try
+                        {
+                            _onClipboard(text, autoPaste);
+                        }
+                        catch
+                        {
+                        }
+                    }
+                    continue;
                 }
             }
         }
@@ -939,7 +1214,7 @@ namespace HidRemoteReceiver
             _port = port;
             _uiContext = SynchronizationContext.Current;
             _icon = CreateTrayIcon();
-            _server = new UdpServer(port, true, OnClientChanged);
+            _server = new UdpServer(port, true, OnClientChanged, OnClipboardReceived);
 
             ContextMenuStrip menu = new ContextMenuStrip();
             string ip = GetPrimaryLanIp();
@@ -1008,6 +1283,32 @@ namespace HidRemoteReceiver
             else
             {
                 update(null);
+            }
+        }
+
+        private void OnClipboardReceived(string text, bool autoPaste)
+        {
+            SendOrPostCallback apply = delegate
+            {
+                try
+                {
+                    Clipboard.SetDataObject(text ?? string.Empty, true, 5, 20);
+                }
+                catch
+                {
+                }
+                if (autoPaste)
+                {
+                    _server.Input.SendCtrlV();
+                }
+            };
+            if (_uiContext != null)
+            {
+                _uiContext.Post(apply, null);
+            }
+            else
+            {
+                apply(null);
             }
         }
 
@@ -1367,6 +1668,82 @@ namespace HidRemoteReceiver
                             {
                                 Console.WriteLine("SELF-TEST FAILED: reconnect seq=1 right release dropped");
                                 return 13;
+                            }
+
+                            // 7. PONG advertises hi-res scroll and extended text capabilities
+                            byte expectedFlags = (byte)(Protocol.FLAG_HIRES_SCROLL | Protocol.FLAG_EXTENDED_TEXT);
+                            if (pong2.Length < 7 || (pong2[6] & expectedFlags) != expectedFlags)
+                            {
+                                Console.WriteLine("SELF-TEST FAILED: PONG missing capability flags");
+                                return 14;
+                            }
+
+                            // 8. Hi-res scroll decoding and stale sequence drop
+                            byte[] hiRes = Protocol.EncodeHiResScroll(5, -45, 30);
+                            client2.Send(hiRes, hiRes.Length, ep);
+                            for (int i = 0; i < 40; i++)
+                            {
+                                if (server.Input.LastHiResWheel == -45 && server.Input.LastHiResPan == 30) break;
+                                Thread.Sleep(25);
+                            }
+                            if (server.Input.LastHiResWheel != -45 || server.Input.LastHiResPan != 30)
+                            {
+                                Console.WriteLine("SELF-TEST FAILED: hi-res scroll not decoded");
+                                return 15;
+                            }
+                            byte[] staleHiRes = Protocol.EncodeHiResScroll(4, 120, 0);
+                            client2.Send(staleHiRes, staleHiRes.Length, ep);
+                            Thread.Sleep(50);
+                            if (server.Input.LastHiResWheel != -45)
+                            {
+                                Console.WriteLine("SELF-TEST FAILED: stale hi-res scroll overwrote state");
+                                return 16;
+                            }
+
+                            // 9. Unicode text decoding and stale sequence drop
+                            string sampleText = "Hi \u4F60\u597D\n\b\uD83D\uDE80";
+                            byte[] uni = Protocol.EncodeUnicodeText(1, sampleText);
+                            client2.Send(uni, uni.Length, ep);
+                            for (int i = 0; i < 40; i++)
+                            {
+                                if (server.Input.LastUnicodeText == sampleText) break;
+                                Thread.Sleep(25);
+                            }
+                            if (server.Input.LastUnicodeText != sampleText)
+                            {
+                                Console.WriteLine("SELF-TEST FAILED: unicode text mismatch");
+                                return 17;
+                            }
+                            byte[] staleUni = Protocol.EncodeUnicodeText(0, "stale");
+                            client2.Send(staleUni, staleUni.Length, ep);
+                            Thread.Sleep(50);
+                            if (server.Input.LastUnicodeText != sampleText)
+                            {
+                                Console.WriteLine("SELF-TEST FAILED: stale unicode text overwrote state");
+                                return 18;
+                            }
+
+                            // 10. Clipboard decoding and stale sequence drop
+                            string clipText = "Clipboard \u4F60\u597D";
+                            byte[] clip = Protocol.EncodeClipboard(1, clipText, true);
+                            client2.Send(clip, clip.Length, ep);
+                            for (int i = 0; i < 40; i++)
+                            {
+                                if (server.Input.LastClipboardText == clipText && server.Input.LastClipboardAutoPaste) break;
+                                Thread.Sleep(25);
+                            }
+                            if (server.Input.LastClipboardText != clipText || !server.Input.LastClipboardAutoPaste)
+                            {
+                                Console.WriteLine("SELF-TEST FAILED: clipboard packet mismatch");
+                                return 19;
+                            }
+                            byte[] staleClip = Protocol.EncodeClipboard(0, "old", false);
+                            client2.Send(staleClip, staleClip.Length, ep);
+                            Thread.Sleep(50);
+                            if (server.Input.LastClipboardText != clipText)
+                            {
+                                Console.WriteLine("SELF-TEST FAILED: stale clipboard overwrote state");
+                                return 20;
                             }
                         }
                     }

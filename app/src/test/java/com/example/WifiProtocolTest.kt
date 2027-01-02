@@ -106,5 +106,83 @@ class WifiProtocolTest {
         assertEquals(0, counters.next(HidConstants.REPORT_ID_MOUSE))
         assertEquals(0, counters.next(HidConstants.REPORT_ID_KEYBOARD))
         assertEquals(0, counters.next(HidConstants.REPORT_ID_CONSUMER))
+        assertEquals(0, counters.nextHiResScroll())
+        assertEquals(0, counters.nextUnicodeText())
+        assertEquals(0, counters.nextClipboard())
+
+        assertEquals(1, counters.nextHiResScroll())
+        assertEquals(1, counters.nextUnicodeText())
+        assertEquals(1, counters.nextClipboard())
+        assertEquals(1, counters.next(HidConstants.REPORT_ID_MOUSE))
+    }
+
+    @Test
+    fun `pong capability flags round trip and default false for legacy flags`() {
+        val modern = WifiProtocol.decodePong(
+            WifiProtocol.encodePong(0x1111, capsLockOn = true, supportsHiResScroll = true, supportsExtendedText = true)
+        )
+        assertNotNull(modern)
+        assertTrue(modern!!.capsLockOn)
+        assertTrue(modern.supportsHiResScroll)
+        assertTrue(modern.supportsExtendedText)
+
+        val legacy = WifiProtocol.decodePong(WifiProtocol.encodePong(0x2222, capsLockOn = true))
+        assertNotNull(legacy)
+        assertTrue(legacy!!.capsLockOn)
+        assertFalse(legacy.supportsHiResScroll)
+        assertFalse(legacy.supportsExtendedText)
+    }
+
+    @Test
+    fun `hi-res scroll encodes signed 16-bit deltas and clamps overflow`() {
+        val decoded = WifiProtocol.decodeHiResScroll(WifiProtocol.encodeHiResScroll(0x1234, -45, 30))
+        assertNotNull(decoded)
+        assertEquals(0x1234, decoded!!.seq)
+        assertEquals(-45, decoded.wheelDelta)
+        assertEquals(30, decoded.panDelta)
+
+        val clamped = WifiProtocol.decodeHiResScroll(WifiProtocol.encodeHiResScroll(9, -50_000, 50_000))
+        assertNotNull(clamped)
+        assertEquals(Short.MIN_VALUE.toInt(), clamped!!.wheelDelta)
+        assertEquals(Short.MAX_VALUE.toInt(), clamped.panDelta)
+
+        assertNull(WifiProtocol.decodeHiResScroll(byteArrayOf(0x48, 0x52, 0x01, 0x07, 0, 0, 0, 0)))
+    }
+
+    @Test
+    fun `unicode text and clipboard round trip with CJK and emoji`() {
+        val sample = "Hi 你好\n\b🚀"
+        val uni = WifiProtocol.decodeUnicodeText(WifiProtocol.encodeUnicodeText(7, sample))
+        assertNotNull(uni)
+        assertEquals(7, uni!!.seq)
+        assertEquals(sample, uni.text)
+
+        val clipPaste = WifiProtocol.decodeClipboard(WifiProtocol.encodeClipboard(8, sample, autoPaste = true))
+        assertNotNull(clipPaste)
+        assertEquals(8, clipPaste!!.seq)
+        assertTrue(clipPaste.autoPaste)
+        assertEquals(sample, clipPaste.text)
+
+        val clipOnly = WifiProtocol.decodeClipboard(WifiProtocol.encodeClipboard(9, "plain", autoPaste = false))
+        assertNotNull(clipOnly)
+        assertFalse(clipOnly!!.autoPaste)
+        assertEquals("plain", clipOnly.text)
+
+        assertNull(WifiProtocol.decodeUnicodeText(byteArrayOf(0x48, 0x52, 0x01, 0x08, 0, 0, 5, 0, 65)))
+        assertNull(WifiProtocol.decodeClipboard(byteArrayOf(0x48, 0x52, 0x01, 0x09, 0, 0, 1, 5, 0, 65)))
+    }
+
+    @Test
+    fun `chunkUtf8Text never splits surrogate pairs or multi-byte characters`() {
+        val text = "A你好🚀B你好🚀C"
+        val chunks = WifiProtocol.chunkUtf8Text(text, maxBytes = 6)
+        assertTrue("Expected multiple chunks, got $chunks", chunks.size > 1)
+        assertEquals(text, chunks.joinToString(""))
+        for (chunk in chunks) {
+            val bytes = chunk.toByteArray(Charsets.UTF_8)
+            assertTrue("Chunk exceeded maxBytes: ${bytes.size}", bytes.size <= 6)
+            assertFalse("Chunk must not end with high surrogate", Character.isHighSurrogate(chunk.last()))
+            assertFalse("Chunk must not start with low surrogate", Character.isLowSurrogate(chunk.first()))
+        }
     }
 }

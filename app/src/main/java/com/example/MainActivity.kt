@@ -88,6 +88,7 @@ import com.example.ui.components.FullKeyboardScreen
 import com.example.ui.components.HelpScreen
 import com.example.ui.components.MediaRemoteScreen
 import com.example.ui.components.MouseButtonsBar
+import com.example.ui.components.PinnedShortcutsBar
 import com.example.ui.components.RemoteKeyboardSheet
 import com.example.ui.components.SettingsScreen
 import com.example.ui.components.IconAction
@@ -306,7 +307,10 @@ fun HidRemoteApp(
         }
     }
 
-    val touchpad: @Composable (Modifier, Boolean, Boolean) -> Unit = { modifier, compact, showButtons ->
+    val pinnedShortcuts = remember(settings.customShortcuts) {
+        settings.customShortcuts.filter { it.pinned }
+    }
+    val touchpad: @Composable (Modifier, Boolean, Boolean, Boolean) -> Unit = { modifier, compact, showButtons, showPinnedBar ->
         Column(modifier) {
             Box(Modifier.weight(1f)) {
                 TouchpadView(
@@ -337,6 +341,15 @@ fun HidRemoteApp(
                             .padding(10.dp)
                     )
                 }
+            }
+            if (showPinnedBar && pinnedShortcuts.isNotEmpty()) {
+                Spacer(Modifier.height(if (compact) 5.dp else 6.dp))
+                PinnedShortcutsBar(
+                    shortcuts = pinnedShortcuts,
+                    hostOs = settings.hostOs,
+                    onTrigger = { viewModel.performCustomShortcut(it) },
+                    compact = compact
+                )
             }
             if (settings.showMouseButtons && showButtons) {
                 Spacer(Modifier.height(if (compact) 6.dp else 8.dp))
@@ -455,7 +468,7 @@ fun HidRemoteApp(
                             onLockModifier = { viewModel.lockModifier(it) },
                             onSendKey = { mod, key -> viewModel.sendKey(mod, key) },
                             onClose = { viewModel.navigateBack() },
-                            touchpad = { modifier -> touchpad(modifier, true, true) }
+                            touchpad = { modifier -> touchpad(modifier, true, true, false) }
                         )
                         AppScreen.HELP -> HelpScreen(onBack = { viewModel.navigateBack() })
                     }
@@ -493,7 +506,7 @@ private fun RemoteScreen(
     onEnableBluetooth: () -> Unit,
     onRequestPermissions: () -> Unit,
     onTypeClipboard: () -> Unit,
-    touchpad: @Composable (Modifier, Boolean, Boolean) -> Unit
+    touchpad: @Composable (Modifier, Boolean, Boolean, Boolean) -> Unit
 ) {
     val isKeyboardOpen by viewModel.isKeyboardOpen.collectAsStateWithLifecycle()
     val isLandscapeMouseMode by viewModel.isLandscapeMouseMode.collectAsStateWithLifecycle()
@@ -586,7 +599,7 @@ private fun RemoteScreen(
                         .weight(1f)
                         .then(outerPadding)
                 ) {
-                    touchpad(Modifier.weight(1f).fillMaxHeight(), shortScreen || landscapeMouseLayout, true)
+                    touchpad(Modifier.weight(1f).fillMaxHeight(), shortScreen || landscapeMouseLayout, true, !isKeyboardOpen)
                     AnimatedVisibility(
                         visible = isKeyboardOpen,
                         enter = fadeIn(tween(220, 60)) + expandHorizontally(tween(340, easing = EmphasizedEasing)),
@@ -611,7 +624,7 @@ private fun RemoteScreen(
                         .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    touchpad(Modifier.weight(1f).widthIn(max = 900.dp), false, buttonsFit)
+                    touchpad(Modifier.weight(1f).widthIn(max = 900.dp), false, buttonsFit, !isKeyboardOpen)
                     AnimatedVisibility(
                         visible = isKeyboardOpen,
                         enter = fadeIn(tween(220, 60)) + expandVertically(tween(340, easing = EmphasizedEasing), expandFrom = Alignment.Top),

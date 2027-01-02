@@ -77,6 +77,7 @@ private const val MULTI_TAP_TIMEOUT_MS = 300L
 private const val DOUBLE_TAP_WINDOW_MS = 250L
 private const val DOUBLE_TAP_RADIUS_DP = 64f
 private const val DRAG_SLOP_DP = 5f
+private const val DRAG_LOCK_GRACE_MS = 350L
 private const val TAP_JITTER_DP = 3.5f
 private const val TAP_JITTER_WINDOW_MS = 110L
 private const val SWIPE_DISTANCE_DP = 56f
@@ -205,6 +206,7 @@ fun TouchpadView(
                 var lastTapUpTime = 0L
                 var lastTapPos = Offset.Zero
                 var pendingTap: Job? = null
+                var dragContinueJob: Job? = null
                 var inertia: Job? = null
 
                 fun startInertia(vxDpMs: Float, vyDpMs: Float) {
@@ -234,24 +236,31 @@ fun TouchpadView(
 
                     val start = down.uptimeMillis
                     val tapDragEnabled = currentTapToClick && currentTapToDrag
+                    val continuingDrag = dragContinueJob?.isActive == true
+                    if (continuingDrag) {
+                        dragContinueJob?.cancel()
+                        dragContinueJob = null
+                    }
                     // A touch that lands right after a tap may become a drag or a double-click.
-                    var candidate = tapDragEnabled &&
+                    var candidate = !continuingDrag &&
+                        tapDragEnabled &&
                         pendingTap?.isActive == true &&
                         start - lastTapUpTime < DOUBLE_TAP_WINDOW_MS &&
                         (down.position - lastTapPos).getDistance() < DOUBLE_TAP_RADIUS_DP * pxPerDp
                     if (pendingTap?.isActive == true) {
                         pendingTap?.cancel()
-                        if (!candidate) tap(1, 1) // flush the earlier tap now, in order
+                        if (!candidate && !continuingDrag) tap(1, 1) // flush the earlier tap now, in order
                     }
                     pendingTap = null
 
                     val dragSlop = minOf(slop, DRAG_SLOP_DP * pxPerDp)
                     val tapJitterSlop = minOf(slop, TAP_JITTER_DP * pxPerDp)
                     val bufferedMoves = ArrayList<BufferedMove>(16)
-                    var tap1Gated = !candidate && currentTapToClick
+                    var tap1Gated = !continuingDrag && !candidate && currentTapToClick
                     var maxPointers = 1
                     var travel = 0f
-                    var dragging = false
+                    var dragging = continuingDrag
+                    var movedDuringContinue = false
                     var multiTravel = 0f
                     var axis = ScrollAxis.UNDECIDED
                     var axisProbe = Offset.Zero
@@ -281,6 +290,10 @@ fun TouchpadView(
                             maxPointers = pressed.size
                             bufferedMoves.clear()
                             tap1Gated = false
+                            if (continuingDrag && dragging) {
+                                tapDrag(false)
+                                dragging = false
+                            }
                             if (candidate && !dragging) {
                                 tap(1, 1) // the earlier single tap was real; this is a new gesture
                                 candidate = false
@@ -297,6 +310,16 @@ fun TouchpadView(
                                         val dxDp = d.x / pxPerDp
                                         val dyDp = d.y / pxPerDp
                                         when {
+                                            continuingDrag && !movedDuringContinue -> {
+                                                bufferedMoves += BufferedMove(dxDp, dyDp, c.uptimeMillis)
+                                                if (travel > dragSlop) {
+                                                    movedDuringContinue = true
+                                                    for (m in bufferedMoves) {
+                                                        pointerMove(m.dxDp, m.dyDp, m.timeMs)
+                                                    }
+                                                    bufferedMoves.clear()
+                                                }
+                                            }
                                             candidate && !dragging -> {
                                                 bufferedMoves += BufferedMove(dxDp, dyDp, c.uptimeMillis)
                                                 if (travel > dragSlop) {
@@ -397,7 +420,20 @@ fun TouchpadView(
                     isTouching = false
                     val duration = endTime - start
                     when {
-                        dragging -> tapDrag(false)
+                        dragging -> {
+                            bufferedMoves.clear()
+                            if (continuingDrag && !movedDuringContinue) {
+                                tapDrag(false)
+                            } else if (currentTapToDrag) {
+                                dragContinueJob = scope.launch {
+                                    delay(DRAG_LOCK_GRACE_MS)
+                                    dragContinueJob = null
+                                    tapDrag(false)
+                                }
+                            } else {
+                                tapDrag(false)
+                            }
+                        }
 
                         maxPointers == 1 -> {
                             bufferedMoves.clear()

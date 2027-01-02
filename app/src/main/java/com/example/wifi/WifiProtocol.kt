@@ -10,13 +10,32 @@ data class WifiHostModel(
 
 data class PongResult(
     val pingId: Int,
-    val capsLockOn: Boolean
+    val capsLockOn: Boolean,
+    val supportsHiResScroll: Boolean = false,
+    val supportsExtendedText: Boolean = false
 )
 
 data class DecodedReport(
     val seq: Int,
     val reportId: Byte,
     val payload: ByteArray
+)
+
+data class DecodedHiResScroll(
+    val seq: Int,
+    val wheelDelta: Int,
+    val panDelta: Int
+)
+
+data class DecodedUnicodeText(
+    val seq: Int,
+    val text: String
+)
+
+data class DecodedClipboard(
+    val seq: Int,
+    val autoPaste: Boolean,
+    val text: String
 )
 
 /**
@@ -35,10 +54,18 @@ object WifiProtocol {
     const val TYPE_PING: Byte = 0x04
     const val TYPE_PONG: Byte = 0x05
     const val TYPE_BYE: Byte = 0x06
+    const val TYPE_HIRES_SCROLL: Byte = 0x07
+    const val TYPE_UNICODE_TEXT: Byte = 0x08
+    const val TYPE_CLIPBOARD: Byte = 0x09
 
     const val FLAG_CAPS_LOCK: Int = 0x01
+    const val FLAG_HIRES_SCROLL: Int = 0x02
+    const val FLAG_EXTENDED_TEXT: Int = 0x04
+    const val FLAG_CLIPBOARD_PASTE: Int = 0x01
     const val HEADER_SIZE: Int = 4
     const val DEFAULT_PORT: Int = 53535
+    const val MAX_UNICODE_CHUNK_BYTES: Int = 1024
+    const val MAX_CLIPBOARD_BYTES: Int = 1300
     private const val MAX_NAME_BYTES: Int = 255
 
     fun encodeHidReport(seq: Int, reportId: Byte, payload: ByteArray): ByteArray {
@@ -98,20 +125,142 @@ object WifiProtocol {
         return out
     }
 
-    fun encodePong(pingId: Int, capsLockOn: Boolean): ByteArray {
+    fun encodePong(
+        pingId: Int,
+        capsLockOn: Boolean,
+        supportsHiResScroll: Boolean = false,
+        supportsExtendedText: Boolean = false
+    ): ByteArray {
         val out = ByteArray(HEADER_SIZE + 3)
         writeHeader(out, TYPE_PONG)
         out[4] = (pingId and 0xFF).toByte()
         out[5] = ((pingId ushr 8) and 0xFF).toByte()
-        out[6] = (if (capsLockOn) FLAG_CAPS_LOCK else 0).toByte()
+        var flags = 0
+        if (capsLockOn) flags = flags or FLAG_CAPS_LOCK
+        if (supportsHiResScroll) flags = flags or FLAG_HIRES_SCROLL
+        if (supportsExtendedText) flags = flags or FLAG_EXTENDED_TEXT
+        out[6] = flags.toByte()
         return out
     }
 
     fun decodePong(data: ByteArray, length: Int = data.size): PongResult? {
         if (!hasValidHeader(data, length, TYPE_PONG) || length < 7) return null
         val pingId = (data[4].toInt() and 0xFF) or ((data[5].toInt() and 0xFF) shl 8)
-        val capsLockOn = (data[6].toInt() and FLAG_CAPS_LOCK) != 0
-        return PongResult(pingId, capsLockOn)
+        val flags = data[6].toInt() and 0xFF
+        return PongResult(
+            pingId = pingId,
+            capsLockOn = (flags and FLAG_CAPS_LOCK) != 0,
+            supportsHiResScroll = (flags and FLAG_HIRES_SCROLL) != 0,
+            supportsExtendedText = (flags and FLAG_EXTENDED_TEXT) != 0
+        )
+    }
+
+    fun encodeHiResScroll(seq: Int, wheelDelta: Int, panDelta: Int): ByteArray {
+        val w = wheelDelta.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+        val p = panDelta.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+        val out = ByteArray(HEADER_SIZE + 6)
+        writeHeader(out, TYPE_HIRES_SCROLL)
+        out[4] = (seq and 0xFF).toByte()
+        out[5] = ((seq ushr 8) and 0xFF).toByte()
+        out[6] = (w and 0xFF).toByte()
+        out[7] = ((w ushr 8) and 0xFF).toByte()
+        out[8] = (p and 0xFF).toByte()
+        out[9] = ((p ushr 8) and 0xFF).toByte()
+        return out
+    }
+
+    fun decodeHiResScroll(data: ByteArray, length: Int = data.size): DecodedHiResScroll? {
+        if (!hasValidHeader(data, length, TYPE_HIRES_SCROLL) || length < 10) return null
+        val seq = (data[4].toInt() and 0xFF) or ((data[5].toInt() and 0xFF) shl 8)
+        val wheel = ((data[6].toInt() and 0xFF) or ((data[7].toInt() and 0xFF) shl 8)).toShort().toInt()
+        val pan = ((data[8].toInt() and 0xFF) or ((data[9].toInt() and 0xFF) shl 8)).toShort().toInt()
+        return DecodedHiResScroll(seq, wheel, pan)
+    }
+
+    fun encodeUnicodeText(seq: Int, text: String): ByteArray {
+        val raw = text.toByteArray(StandardCharsets.UTF_8)
+        val bytes = if (raw.size > MAX_UNICODE_CHUNK_BYTES) {
+            chunkUtf8Text(text, MAX_UNICODE_CHUNK_BYTES).firstOrNull()?.toByteArray(StandardCharsets.UTF_8) ?: ByteArray(0)
+        } else {
+            raw
+        }
+        val out = ByteArray(HEADER_SIZE + 4 + bytes.size)
+        writeHeader(out, TYPE_UNICODE_TEXT)
+        out[4] = (seq and 0xFF).toByte()
+        out[5] = ((seq ushr 8) and 0xFF).toByte()
+        out[6] = (bytes.size and 0xFF).toByte()
+        out[7] = ((bytes.size ushr 8) and 0xFF).toByte()
+        bytes.copyInto(out, destinationOffset = 8)
+        return out
+    }
+
+    fun decodeUnicodeText(data: ByteArray, length: Int = data.size): DecodedUnicodeText? {
+        if (!hasValidHeader(data, length, TYPE_UNICODE_TEXT) || length < 8) return null
+        val seq = (data[4].toInt() and 0xFF) or ((data[5].toInt() and 0xFF) shl 8)
+        val byteLen = (data[6].toInt() and 0xFF) or ((data[7].toInt() and 0xFF) shl 8)
+        if (length < 8 + byteLen) return null
+        val text = String(data, 8, byteLen, StandardCharsets.UTF_8)
+        return DecodedUnicodeText(seq, text)
+    }
+
+    fun encodeClipboard(seq: Int, text: String, autoPaste: Boolean): ByteArray {
+        val raw = text.toByteArray(StandardCharsets.UTF_8)
+        val bytes = if (raw.size > MAX_CLIPBOARD_BYTES) {
+            chunkUtf8Text(text, MAX_CLIPBOARD_BYTES).firstOrNull()?.toByteArray(StandardCharsets.UTF_8) ?: ByteArray(0)
+        } else {
+            raw
+        }
+        val out = ByteArray(HEADER_SIZE + 5 + bytes.size)
+        writeHeader(out, TYPE_CLIPBOARD)
+        out[4] = (seq and 0xFF).toByte()
+        out[5] = ((seq ushr 8) and 0xFF).toByte()
+        out[6] = (if (autoPaste) FLAG_CLIPBOARD_PASTE else 0).toByte()
+        out[7] = (bytes.size and 0xFF).toByte()
+        out[8] = ((bytes.size ushr 8) and 0xFF).toByte()
+        bytes.copyInto(out, destinationOffset = 9)
+        return out
+    }
+
+    fun decodeClipboard(data: ByteArray, length: Int = data.size): DecodedClipboard? {
+        if (!hasValidHeader(data, length, TYPE_CLIPBOARD) || length < 9) return null
+        val seq = (data[4].toInt() and 0xFF) or ((data[5].toInt() and 0xFF) shl 8)
+        val flags = data[6].toInt() and 0xFF
+        val byteLen = (data[7].toInt() and 0xFF) or ((data[8].toInt() and 0xFF) shl 8)
+        if (length < 9 + byteLen) return null
+        val text = String(data, 9, byteLen, StandardCharsets.UTF_8)
+        return DecodedClipboard(seq, (flags and FLAG_CLIPBOARD_PASTE) != 0, text)
+    }
+
+    /**
+     * Splits [text] on Unicode code-point boundaries so every chunk's UTF-8 encoding fits within
+     * [maxBytes] without ever cutting a surrogate pair or multi-byte UTF-8 sequence.
+     */
+    fun chunkUtf8Text(text: String, maxBytes: Int = MAX_UNICODE_CHUNK_BYTES): List<String> {
+        if (text.isEmpty() || maxBytes <= 0) return emptyList()
+        val chunks = mutableListOf<String>()
+        val sb = StringBuilder()
+        var currentBytes = 0
+        var i = 0
+        while (i < text.length) {
+            val cp = Character.codePointAt(text, i)
+            val charCount = Character.charCount(cp)
+            val cpBytes = when {
+                cp <= 0x7F -> 1
+                cp <= 0x7FF -> 2
+                cp <= 0xFFFF -> 3
+                else -> 4
+            }
+            if (currentBytes + cpBytes > maxBytes && sb.isNotEmpty()) {
+                chunks += sb.toString()
+                sb.setLength(0)
+                currentBytes = 0
+            }
+            sb.append(text, i, i + charCount)
+            currentBytes += cpBytes
+            i += charCount
+        }
+        if (sb.isNotEmpty()) chunks += sb.toString()
+        return chunks
     }
 
     fun encodeBye(): ByteArray = ByteArray(HEADER_SIZE).also { writeHeader(it, TYPE_BYE) }
