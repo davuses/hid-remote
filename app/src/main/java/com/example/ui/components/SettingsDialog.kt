@@ -299,8 +299,8 @@ private fun PointerSection(settings: UserSettings, onUpdate: ((UserSettings) -> 
         )
         SettingSwitchRow(
             Icons.AutoMirrored.Rounded.VolumeUp,
-            "Volume keys for Back & Forward",
-            "Volume Up = Back, Volume Down = Forward",
+            "Volume button navigation",
+            "Short press: Left / Right arrow · Long press: Back / Forward",
             settings.volumeButtonsNavigate,
             { v -> onUpdate { it.copy(volumeButtonsNavigate = v) } }
         )

@@ -132,7 +132,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (hidViewModel.onHardwareKeyEvent(event.keyCode, event.action, event.repeatCount)) {
+        if (hidViewModel.onHardwareKeyEvent(event.keyCode, event.action, event.repeatCount, event.isCanceled)) {
             return true
         }
         return super.dispatchKeyEvent(event)

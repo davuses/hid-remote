@@ -11,6 +11,7 @@ import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.os.VibrationEffect
@@ -23,6 +24,7 @@ import com.example.bluetooth.BluetoothDeviceModel
 import com.example.bluetooth.BluetoothHidManager
 import com.example.bluetooth.HidConnectionState
 import com.example.hid.CharToHidMapper
+import com.example.hid.HidKeyCodes
 import com.example.hid.HidMouseButtons
 import com.example.hid.HidReportSender
 import com.example.input.GyroPointer
@@ -187,9 +189,26 @@ class HidRemoteViewModel(application: Application) : AndroidViewModel(applicatio
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
     }
-    private val volumeNavigator = VolumeButtonNavigator { forward, pressed ->
-        onSideButton(forward, pressed)
-    }
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val volumeNavigator = VolumeButtonNavigator(
+        onShortPress = { forward ->
+            sendKey(
+                HidKeyCodes.MOD_NONE,
+                if (forward) HidKeyCodes.KEY_RIGHT else HidKeyCodes.KEY_LEFT
+            )
+        },
+        onLongPressSideButton = { forward, pressed ->
+            onSideButton(forward, pressed)
+        },
+        scheduleLongPress = { delayMs, action ->
+            val runnable = Runnable { action() }
+            mainHandler.postDelayed(runnable, delayMs)
+            runnable
+        },
+        cancelScheduled = { token ->
+            (token as? Runnable)?.let { mainHandler.removeCallbacks(it) }
+        }
+    )
     private var physicalButtons = 0
     private var backgroundJob: Job? = null
     private var userDisconnectedWifi = false
@@ -404,13 +423,14 @@ class HidRemoteViewModel(application: Application) : AndroidViewModel(applicatio
         setPhysical(mask, pressed)
     }
 
-    fun onHardwareKeyEvent(keyCode: Int, action: Int, repeatCount: Int): Boolean =
+    fun onHardwareKeyEvent(keyCode: Int, action: Int, repeatCount: Int, canceled: Boolean = false): Boolean =
         volumeNavigator.onKeyEvent(
             keyCode = keyCode,
             action = action,
             repeatCount = repeatCount,
             enabled = settings.value.volumeButtonsNavigate,
-            connected = connectionState.value is HidConnectionState.Connected
+            connected = connectionState.value is HidConnectionState.Connected,
+            canceled = canceled
         )
 
     fun releaseVolumeButtons() {
@@ -812,6 +832,7 @@ class HidRemoteViewModel(application: Application) : AndroidViewModel(applicatio
 
     override fun onCleared() {
         super.onCleared()
+        volumeNavigator.clearHeldStateOnly()
         setAirMouse(false)
         wifiManager.cleanup()
         hidManager.cleanup()
