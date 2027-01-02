@@ -1453,6 +1453,18 @@ namespace HidRemoteReceiver
 
         private static Icon CreateTrayIcon()
         {
+            try
+            {
+                Icon associated = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                if (associated != null)
+                {
+                    return associated;
+                }
+            }
+            catch
+            {
+            }
+
             Bitmap bmp = new Bitmap(32, 32);
             using (Graphics g = Graphics.FromImage(bmp))
             {

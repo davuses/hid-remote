@@ -7,10 +7,16 @@ if (-not (Test-Path $csc)) {
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $src = Join-Path $scriptDir 'HidRemoteReceiver.cs'
+$ico = Join-Path $scriptDir 'HidRemoteReceiver.ico'
 $out = Join-Path $scriptDir 'HidRemoteReceiver.exe'
+
+if (-not (Test-Path $ico)) {
+    throw "Icon file not found at $ico"
+}
 
 Write-Host "Compiling $src -> $out ..."
 & $csc -nologo -target:winexe -optimize+ -platform:x64 `
+    -win32icon:$ico `
     -r:System.Windows.Forms.dll `
     -r:System.Drawing.dll `
     -out:$out `
